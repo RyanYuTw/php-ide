@@ -2,7 +2,7 @@
 
 namespace App\Models;
 
-class User
+class User extends BaseModel
 {
     public const STATUS_ACTIVE = 'active';
     public const STATUS_BANNED = 'banned';

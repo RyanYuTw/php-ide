@@ -21,10 +21,13 @@ class UserController
 {
     private User $user;
 
-    public function show(int $id): void
+    public function show(int $id, User $request): void
     {
         $u = new User();
         $u->getName();
+        $u->save();
+        $request->setEmail('a@b.c');
+        $this->user->getName();
         $this->render();
         User::findById($id);
         Status::Active;
@@ -132,6 +135,40 @@ def main():
                     {**doc, "position": pos(PLAYGROUND, "getName")})
     files = [l["uri"].split("/")[-1] for l in (locs or [])]
     check("definition ->getName → User.php", "User.php" in files, str(files))
+
+    # 4b. $u-> 型別推導（new 賦值）＋繼承成員（save 來自 BaseModel）
+    items = lsp.send("textDocument/completion",
+                     {**doc, "position": pos(PLAYGROUND, "$u->save", 4)})
+    labels = {i["label"] for i in (items or [])}
+    check("completion $u-> 推導 new User() 型別", "getName" in labels, str(labels))
+    check("completion $u-> 含繼承成員 save/generateUuid",
+          {"save", "generateUuid"} <= labels, str(labels))
+
+    # 4c. typed 參數推導：$request->
+    items = lsp.send("textDocument/completion",
+                     {**doc, "position": pos(PLAYGROUND, "$request->setEmail", 10)})
+    labels = {i["label"] for i in (items or [])}
+    check("completion $request->（typed 參數）", "setEmail" in labels, str(labels))
+
+    # 4d. 屬性型別鏈：$this->user->
+    items = lsp.send("textDocument/completion",
+                     {**doc, "position": pos(PLAYGROUND, "$this->user->getName", 13)})
+    labels = {i["label"] for i in (items or [])}
+    check("completion $this->user->（屬性型別鏈）", "getName" in labels, str(labels))
+
+    # 4e. 定義跳轉：$u->save()（繼承鏈）→ BaseModel.php
+    locs = lsp.send("textDocument/definition",
+                    {**doc, "position": pos(PLAYGROUND, "save")})
+    files = [l["uri"].split("/")[-1] for l in (locs or [])]
+    check("definition $u->save → BaseModel.php", files == ["BaseModel.php"], str(files))
+
+    # 4f. 尋找引用：getName（含未存檔 overlay）
+    refs = lsp.send("textDocument/references",
+                    {**doc, "position": pos(PLAYGROUND, "getName"),
+                     "context": {"includeDeclaration": True}})
+    ref_files = {l["uri"].split("/")[-1] for l in (refs or [])}
+    check("references getName 涵蓋定義與 overlay 使用處",
+          {"User.php", "Playground.php"} <= ref_files, str(ref_files))
 
     # 5. hover：Status::Active（enum case）
     hover = lsp.send("textDocument/hover",

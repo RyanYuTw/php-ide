@@ -11,7 +11,7 @@ fn indexes_all_fixture_symbols() {
     let index = Index::new();
     let stats = index.index_dir(&fixtures_dir());
     assert_eq!(stats.errors, 0);
-    assert_eq!(stats.files, 6);
+    assert_eq!(stats.files, 7);
 
     let assert_one = |query: &str, kind: SymbolKind, fqn: &str| {
         let hits = index.query(query);
@@ -46,6 +46,48 @@ fn indexes_all_fixture_symbols() {
     assert_one("Invoice", SymbolKind::Class, "Legacy\\Billing\\Invoice");
     assert_one("Parcel", SymbolKind::Class, "Legacy\\Shipping\\Parcel");
     assert_one("total", SymbolKind::Method, "Legacy\\Billing\\Invoice::total");
+}
+
+#[test]
+fn tracks_inheritance_and_type_hints() {
+    let index = Index::new();
+    index.index_dir(&fixtures_dir());
+
+    // extends 與 use trait 在索引時解析成 FQN
+    let info = index.class_info("App\\Models\\User").unwrap();
+    assert_eq!(info.parents, vec!["App\\Models\\BaseModel"]);
+    let base = index.class_info("App\\Models\\BaseModel").unwrap();
+    assert_eq!(base.traits, vec!["App\\Concerns\\HasUuid"]);
+
+    // 繼承鏈：User → BaseModel → HasUuid
+    let ancestors = index.ancestors("App\\Models\\User");
+    assert!(ancestors.contains(&"App\\Models\\BaseModel".to_string()));
+    assert!(ancestors.contains(&"App\\Concerns\\HasUuid".to_string()));
+
+    // 含繼承的成員：User 拿得到 save()（BaseModel）與 generateUuid()（trait）
+    let members = index.members_of_inherited("App\\Models\\User");
+    let names: Vec<&str> = members.iter().map(|(_, s)| s.name.as_str()).collect();
+    assert!(names.contains(&"save"));
+    assert!(names.contains(&"generateUuid"));
+    assert!(names.contains(&"getName"));
+
+    // 型別提示：屬性與回傳型別已解析
+    let (_, save) = &index.find_by_fqn("App\\Models\\BaseModel::save")[0];
+    assert_eq!(save.type_hint, None); // bool 是純量，不記錄
+    let (_, fresh) = &index.find_by_fqn("App\\Models\\BaseModel::fresh")[0];
+    assert_eq!(fresh.type_hint.as_deref(), Some("static"));
+}
+
+#[test]
+fn finds_references_by_word() {
+    let index = Index::new();
+    index.index_dir(&fixtures_dir());
+    let refs = index.find_references("getName", &Default::default(), 100);
+    assert!(!refs.is_empty());
+    assert!(refs.iter().all(|(p, _, _)| p.exists()));
+    // "getNameX" 這種不算 word boundary 相符
+    let none = index.find_references("etNam", &Default::default(), 100);
+    assert!(none.is_empty());
 }
 
 #[test]

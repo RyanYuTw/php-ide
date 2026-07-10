@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -6,13 +7,13 @@ use dashmap::DashMap;
 use ignore::WalkBuilder;
 use rayon::prelude::*;
 
-use crate::parser::parse_symbols;
-use crate::symbol::Symbol;
+use crate::parser::parse_file;
+use crate::symbol::{ClassInfo, FileData, Symbol, SymbolKind};
 
 /// 全專案符號索引。以檔案為單位存放，支援平行建立與單檔增量更新。
 #[derive(Default)]
 pub struct Index {
-    files: DashMap<PathBuf, Vec<Symbol>>,
+    files: DashMap<PathBuf, FileData>,
 }
 
 #[derive(Debug)]
@@ -72,9 +73,9 @@ impl Index {
 
     /// 以記憶體中的原始碼索引（編輯器未存檔的 overlay 內容）。
     pub fn index_source(&self, path: &Path, src: &str) -> usize {
-        let symbols = parse_symbols(src);
-        let count = symbols.len();
-        self.files.insert(path.to_path_buf(), symbols);
+        let data = parse_file(src);
+        let count = data.symbols.len();
+        self.files.insert(path.to_path_buf(), data);
         count
     }
 
@@ -85,23 +86,9 @@ impl Index {
     /// 以短名稱或 FQN 做不分大小寫的子字串搜尋。
     pub fn query(&self, needle: &str) -> Vec<(PathBuf, Symbol)> {
         let needle = needle.to_lowercase();
-        let mut hits: Vec<(PathBuf, Symbol)> = self
-            .files
-            .iter()
-            .flat_map(|entry| {
-                let path = entry.key().clone();
-                entry
-                    .value()
-                    .iter()
-                    .filter(|s| {
-                        s.name.to_lowercase().contains(&needle)
-                            || s.fqn.to_lowercase().contains(&needle)
-                    })
-                    .cloned()
-                    .map(|s| (path.clone(), s))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
+        let mut hits = self.collect_matching(|s| {
+            s.name.to_lowercase().contains(&needle) || s.fqn.to_lowercase().contains(&needle)
+        });
         // 短名稱完全相符優先，其次依 FQN 排序，結果穩定可預期
         hits.sort_by(|(_, a), (_, b)| {
             let a_exact = a.name.to_lowercase() == needle;
@@ -123,13 +110,57 @@ impl Index {
         self.collect_matching(|s| s.name.to_lowercase() == target)
     }
 
-    /// 類別（或 interface/trait/enum）的所有成員。
+    /// 類別的繼承關係。
+    pub fn class_info(&self, fqn: &str) -> Option<ClassInfo> {
+        let target = fqn.to_lowercase();
+        self.files.iter().find_map(|entry| {
+            entry
+                .value()
+                .classes
+                .iter()
+                .find(|c| c.fqn.to_lowercase() == target)
+                .cloned()
+        })
+    }
+
+    /// 繼承鏈上的所有祖先 FQN（parents + traits + interfaces，BFS、防循環）。
+    pub fn ancestors(&self, fqn: &str) -> Vec<String> {
+        let mut seen = vec![fqn.to_lowercase()];
+        let mut queue = vec![fqn.to_string()];
+        let mut out = Vec::new();
+        while let Some(current) = queue.pop() {
+            let Some(info) = self.class_info(&current) else {
+                continue;
+            };
+            for parent in info
+                .parents
+                .iter()
+                .chain(info.traits.iter())
+                .chain(info.interfaces.iter())
+            {
+                let key = parent.to_lowercase();
+                if seen.contains(&key) || seen.len() > 32 {
+                    continue;
+                }
+                seen.push(key);
+                out.push(parent.clone());
+                queue.push(parent.clone());
+            }
+        }
+        out
+    }
+
+    /// 類別（或 interface/trait/enum）的直接成員。
     /// 成員必定與類別宣告同檔，先定位類別再掃該檔即可。
     pub fn members_of(&self, class_fqn: &str) -> Vec<(PathBuf, Symbol)> {
         let prefix = format!("{}::", class_fqn.to_lowercase());
         self.find_by_fqn(class_fqn)
             .into_iter()
-            .filter_map(|(path, _)| self.files.get(&path).map(|e| (path, e.value().clone())))
+            .filter_map(|(path, _)| {
+                self.files
+                    .get(&path)
+                    .map(|e| (path, e.value().symbols.clone()))
+            })
             .flat_map(|(path, symbols)| {
                 symbols
                     .into_iter()
@@ -140,17 +171,33 @@ impl Index {
             .collect()
     }
 
+    /// 含繼承鏈的所有成員；子類別覆寫的成員以子類別為準。
+    pub fn members_of_inherited(&self, class_fqn: &str) -> Vec<(PathBuf, Symbol)> {
+        let mut out = self.members_of(class_fqn);
+        let mut names: Vec<String> = out.iter().map(|(_, s)| s.name.to_lowercase()).collect();
+        for ancestor in self.ancestors(class_fqn) {
+            for (path, sym) in self.members_of(&ancestor) {
+                let key = sym.name.to_lowercase();
+                if !names.contains(&key) {
+                    names.push(key);
+                    out.push((path, sym));
+                }
+            }
+        }
+        out
+    }
+
     /// 短名稱字首補全（不分大小寫），可限定符號種類。
     pub fn complete(
         &self,
         prefix: &str,
-        kinds: Option<&[crate::symbol::SymbolKind]>,
+        kinds: Option<&[SymbolKind]>,
         limit: usize,
     ) -> Vec<(PathBuf, Symbol)> {
         let prefix = prefix.to_lowercase();
         let mut hits = Vec::new();
         for entry in self.files.iter() {
-            for s in entry.value() {
+            for s in &entry.value().symbols {
                 if kinds.is_some_and(|ks| !ks.contains(&s.kind)) {
                     continue;
                 }
@@ -165,6 +212,36 @@ impl Index {
         hits
     }
 
+    /// 全專案文字掃描找引用（word boundary 比對）。
+    /// `overlays`：編輯器未存檔內容，優先於磁碟。
+    pub fn find_references(
+        &self,
+        word: &str,
+        overlays: &HashMap<PathBuf, String>,
+        limit: usize,
+    ) -> Vec<(PathBuf, u32, u32)> {
+        let paths: Vec<PathBuf> = self.files.iter().map(|e| e.key().clone()).collect();
+        let mut hits: Vec<(PathBuf, u32, u32)> = paths
+            .par_iter()
+            .flat_map(|path| {
+                let text = match overlays.get(path) {
+                    Some(t) => t.clone(),
+                    None => match std::fs::read(path) {
+                        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+                        Err(_) => return Vec::new(),
+                    },
+                };
+                scan_word(&text, word)
+                    .into_iter()
+                    .map(|(line, col)| (path.clone(), line, col))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        hits.sort();
+        hits.truncate(limit);
+        hits
+    }
+
     fn collect_matching(&self, pred: impl Fn(&Symbol) -> bool) -> Vec<(PathBuf, Symbol)> {
         self.files
             .iter()
@@ -172,6 +249,7 @@ impl Index {
                 let path = entry.key().clone();
                 entry
                     .value()
+                    .symbols
                     .iter()
                     .filter(|s| pred(s))
                     .cloned()
@@ -186,8 +264,33 @@ impl Index {
     }
 
     pub fn symbol_count(&self) -> usize {
-        self.files.iter().map(|e| e.value().len()).sum()
+        self.files.iter().map(|e| e.value().symbols.len()).sum()
     }
+}
+
+/// 逐行掃描 `word` 出現位置（前後不得為識別字字元）。回傳 0-based (line, col)。
+fn scan_word(text: &str, word: &str) -> Vec<(u32, u32)> {
+    let mut out = Vec::new();
+    if word.is_empty() {
+        return out;
+    }
+    for (line_no, line) in text.lines().enumerate() {
+        let mut from = 0;
+        while let Some(pos) = line[from..].find(word) {
+            let start = from + pos;
+            let end = start + word.len();
+            let before_ok = start == 0
+                || !line.as_bytes()[start - 1].is_ascii_alphanumeric()
+                    && line.as_bytes()[start - 1] != b'_';
+            let after_ok = end >= line.len()
+                || !line.as_bytes()[end].is_ascii_alphanumeric() && line.as_bytes()[end] != b'_';
+            if before_ok && after_ok {
+                out.push((line_no as u32, start as u32));
+            }
+            from = end;
+        }
+    }
+    out
 }
 
 pub fn is_php(path: &Path) -> bool {

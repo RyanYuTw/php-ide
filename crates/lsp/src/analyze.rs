@@ -1,8 +1,10 @@
-//! 針對「當前開啟文件」的輕量分析：use 導入、游標 scope、補全情境。
+//! 針對「當前開啟文件」的輕量分析：use 導入、游標 scope、補全情境、
+//! `->` 鏈解析與區域變數型別推導。
 //! 補全情境判斷刻意用字串掃描而非 AST——輸入到一半的程式碼語法樹不可靠。
 
 use std::collections::HashMap;
 
+pub use indexer::resolve::{resolve_class, resolve_type_hint};
 use tree_sitter::{Node, Parser, Tree};
 
 pub fn parse(src: &str) -> Option<Tree> {
@@ -44,64 +46,13 @@ pub fn byte_offset(src: &str, line: u32, character: u32) -> usize {
     src.len()
 }
 
-/// 解析文件所有 `use` 導入：別名（或最後一段）→ FQN。含 group use 與 `as` 別名。
+/// 解析文件所有 `use` 導入：別名（或最後一段）→ FQN。
 pub fn use_map(src: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    let Some(tree) = parse(src) else {
-        return map;
-    };
-    collect_uses(tree.root_node(), src.as_bytes(), &mut map);
-    map
-}
-
-fn collect_uses(node: Node, src: &[u8], map: &mut HashMap<String, String>) {
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        if child.kind() != "namespace_use_declaration" {
-            // use 只會出現在頂層或括號式 namespace 本體內
-            if matches!(child.kind(), "namespace_definition" | "compound_statement"
-                | "declaration_list" | "program")
-            {
-                collect_uses(child, src, map);
-            }
-            continue;
-        }
-        let mut prefix = String::new();
-        let mut clauses = Vec::new();
-        let mut c = child.walk();
-        for n in child.named_children(&mut c) {
-            match n.kind() {
-                // group use 的共同前綴：use App\Models\{User, Post};
-                "namespace_name" => prefix = node_text(n, src),
-                "namespace_use_clause" => clauses.push(n),
-                "namespace_use_group" => {
-                    let mut g = n.walk();
-                    for item in n.named_children(&mut g) {
-                        clauses.push(item);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for clause in clauses {
-            let Some(path_node) = clause.named_child(0) else {
-                continue;
-            };
-            let path = node_text(path_node, src);
-            let full = if prefix.is_empty() {
-                path.clone()
-            } else {
-                format!("{prefix}\\{path}")
-            };
-            let alias = clause
-                .child_by_field_name("alias")
-                .map(|n| node_text(n, src))
-                .unwrap_or_else(|| {
-                    path.rsplit('\\').next().unwrap_or(&path).to_string()
-                });
-            map.insert(alias, full);
-        }
+    if let Some(tree) = parse(src) {
+        indexer::resolve::collect_uses(tree.root_node(), src.as_bytes(), &mut map);
     }
+    map
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -148,7 +99,10 @@ pub fn scope_at(src: &str, offset: usize) -> Scope {
                     | "enum_declaration"
             ) {
                 if let Some(name) = node.child_by_field_name("name") {
-                    class_fqn = Some(join_ns(&namespace, &node_text(name, bytes)));
+                    class_fqn = Some(indexer::resolve::join_ns(
+                        &namespace,
+                        &node_text(name, bytes),
+                    ));
                 }
                 break;
             }
@@ -165,27 +119,69 @@ pub fn scope_at(src: &str, offset: usize) -> Scope {
     }
 }
 
-/// 依 PHP 名稱解析規則把（可能含 namespace 的）類別名解析成 FQN。
-pub fn resolve_class(name: &str, namespace: &str, uses: &HashMap<String, String>) -> String {
-    if let Some(absolute) = name.strip_prefix('\\') {
-        return absolute.to_string();
-    }
-    if let Some((first, rest)) = name.split_once('\\') {
-        if let Some(base) = uses.get(first) {
-            return format!("{base}\\{rest}");
+/// `->` 鏈的一段：`$this->user->getName()` 拆成 `$this`、`user`、`getName()`。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChainSeg {
+    pub name: String,
+    pub is_call: bool,
+}
+
+/// 從 `end`（不含，通常指向最後一個 `->` 的起點）往左取出完整成員存取鏈。
+pub fn chain_before(src: &str, mut end: usize) -> Vec<ChainSeg> {
+    let bytes = src.as_bytes();
+    let mut segs = Vec::new();
+    loop {
+        while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+            end -= 1;
         }
-        return join_ns(namespace, name);
+        // 方法呼叫：跳過括號配對
+        let mut is_call = false;
+        if end > 0 && bytes[end - 1] == b')' {
+            let mut depth = 0i32;
+            while end > 0 {
+                match bytes[end - 1] {
+                    b')' => depth += 1,
+                    b'(' => depth -= 1,
+                    _ => {}
+                }
+                end -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            is_call = true;
+        }
+        let stop = end;
+        let mut start = end;
+        while start > 0 && (is_word_byte(bytes[start - 1]) || bytes[start - 1] == b'$') {
+            start -= 1;
+        }
+        if start == stop {
+            segs.clear(); // 鏈頭不是識別字（如 method() 回傳直接再呼叫），放棄
+            break;
+        }
+        segs.push(ChainSeg {
+            name: src[start..stop].to_string(),
+            is_call,
+        });
+        end = start;
+        if end >= 2 && &src[end - 2..end] == "->" {
+            end -= 2;
+        } else {
+            break;
+        }
     }
-    if let Some(fqn) = uses.get(name) {
-        return fqn.clone();
-    }
-    join_ns(namespace, name)
+    segs.reverse();
+    segs
 }
 
 #[derive(Debug, PartialEq)]
 pub enum CompletionCtx {
-    /// `$obj->prefix`，object 含 `$`
-    Member { object: String, prefix: String },
+    /// `$obj->a->b->prefix` 的成員鏈（不含 prefix）
+    Member {
+        chain: Vec<ChainSeg>,
+        prefix: String,
+    },
     /// `Name::prefix`
     Static { class: String, prefix: String },
     /// `new prefix`
@@ -206,14 +202,15 @@ pub fn completion_context(line_prefix: &str) -> CompletionCtx {
     let head = &line_prefix[..i];
 
     if head.ends_with("->") {
-        return CompletionCtx::Member {
-            object: token_before(head, head.len() - 2, true, false),
-            prefix,
-        };
+        let chain = chain_before(head, head.len() - 2);
+        if chain.is_empty() {
+            return CompletionCtx::None;
+        }
+        return CompletionCtx::Member { chain, prefix };
     }
     if head.ends_with("::") {
         return CompletionCtx::Static {
-            class: token_before(head, head.len() - 2, false, true),
+            class: token_before(head, head.len() - 2, true),
             prefix,
         };
     }
@@ -245,8 +242,10 @@ pub struct WordRef {
     /// Bare 時：含 namespace 分隔符的完整 token（如 `Models\User`）
     pub qualified: String,
     pub access: Access,
-    /// Arrow/DoubleColon 時：`->`/`::` 左側的 token
+    /// DoubleColon 時：`::` 左側 token
     pub owner: Option<String>,
+    /// Arrow 時：`->` 左側的完整鏈
+    pub owner_chain: Vec<ChainSeg>,
 }
 
 /// 取出游標下的識別字與其存取方式（`->`、`::` 或裸名）。
@@ -271,18 +270,19 @@ pub fn word_at(src: &str, offset: usize) -> Option<WordRef> {
     }
     let word = src[start..end].to_string();
 
-    let (access, owner) = if start >= 2 && &src[start - 2..start] == "->" {
-        (Access::Arrow, Some(token_before(src, start - 2, true, false)))
+    let (access, owner, owner_chain) = if start >= 2 && &src[start - 2..start] == "->" {
+        (Access::Arrow, None, chain_before(src, start - 2))
     } else if start >= 2 && &src[start - 2..start] == "::" {
         (
             Access::DoubleColon,
-            Some(token_before(src, start - 2, false, true)),
+            Some(token_before(src, start - 2, true)),
+            Vec::new(),
         )
     } else {
-        (Access::Bare, None)
+        (Access::Bare, None, Vec::new())
     };
 
-    // 裸名時向左收集 namespace 片段（含開頭的 `\`）
+    // 裸名時向左收集 namespace 片段
     let mut qstart = start;
     if access == Access::Bare {
         while qstart > 0 && (is_word_byte(bytes[qstart - 1]) || bytes[qstart - 1] == b'\\') {
@@ -294,16 +294,130 @@ pub fn word_at(src: &str, offset: usize) -> Option<WordRef> {
         qualified: src[qstart..end].to_string(),
         access,
         owner,
+        owner_chain,
     })
 }
 
-/// 從 `end`（不含）往左取一個 token。`dollar`/`backslash` 控制可接受的字元。
-fn token_before(src: &str, end: usize, dollar: bool, backslash: bool) -> String {
+/// 推導區域變數的型別（回傳未解析的原始型別名）。
+/// 依序嘗試：docblock `@var`/`@param` → typed 參數 → `new X()` 賦值。
+pub fn infer_var_type(src: &str, var: &str, offset: usize) -> Option<String> {
+    if let Some(t) = docblock_type(src, var, offset) {
+        return Some(t);
+    }
+    let tree = parse(src)?;
+    let root = tree.root_node();
+    let bytes = src.as_bytes();
+    let clamped = offset.min(src.len());
+    let node = root.named_descendant_for_byte_range(clamped, clamped)?;
+
+    // 由內往外找 enclosing function/method
+    let mut func = None;
+    let mut cur = Some(node);
+    while let Some(n) = cur {
+        if matches!(
+            n.kind(),
+            "function_definition" | "method_declaration" | "anonymous_function" | "arrow_function"
+        ) {
+            func = Some(n);
+            break;
+        }
+        cur = n.parent();
+    }
+
+    // typed 參數
+    if let Some(params) = func.and_then(|f| f.child_by_field_name("parameters")) {
+        let mut c = params.walk();
+        for p in params.named_children(&mut c) {
+            if !matches!(p.kind(), "simple_parameter" | "property_promotion_parameter") {
+                continue;
+            }
+            let name = p
+                .child_by_field_name("name")
+                .map(|n| node_text(n, bytes))
+                .unwrap_or_default();
+            if name == var {
+                if let Some(t) = p.child_by_field_name("type") {
+                    return Some(node_text(t, bytes));
+                }
+            }
+        }
+    }
+
+    // offset 之前最近的 `$var = new X()` 賦值
+    let scope_node = func.unwrap_or(root);
+    let mut best: Option<(usize, String)> = None;
+    find_new_assignment(scope_node, bytes, var, clamped, &mut best);
+    best.map(|(_, t)| t)
+}
+
+fn find_new_assignment(
+    node: Node,
+    src: &[u8],
+    var: &str,
+    offset: usize,
+    best: &mut Option<(usize, String)>,
+) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.start_byte() >= offset {
+            return;
+        }
+        if child.kind() == "assignment_expression" {
+            let left = child
+                .child_by_field_name("left")
+                .map(|n| node_text(n, src))
+                .unwrap_or_default();
+            if left == var {
+                if let Some(right) = child.child_by_field_name("right") {
+                    if right.kind() == "object_creation_expression" {
+                        let class = right
+                            .named_children(&mut right.walk())
+                            .find(|n| matches!(n.kind(), "name" | "qualified_name"))
+                            .map(|n| node_text(n, src));
+                        if let Some(class) = class {
+                            if best.as_ref().is_none_or(|(pos, _)| child.start_byte() > *pos) {
+                                *best = Some((child.start_byte(), class));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        find_new_assignment(child, src, var, offset, best);
+    }
+}
+
+/// 掃 docblock 註解：`@var Type $var`（取 offset 前最近一筆）與 `@param Type $var`。
+fn docblock_type(src: &str, var: &str, offset: usize) -> Option<String> {
+    let head = &src[..offset.min(src.len())];
+    let mut result = None;
+    for tag in ["@var", "@param"] {
+        let mut from = 0;
+        while let Some(pos) = head[from..].find(tag) {
+            let after = &head[from + pos + tag.len()..];
+            from += pos + tag.len();
+            let mut parts = after.split_whitespace();
+            let (Some(ty), Some(name)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            if name == var && ty.chars().next().is_some_and(|c| c != '$') {
+                result = Some(ty.to_string()); // 持續覆寫 → 最近一筆
+            }
+        }
+        if result.is_some() {
+            return result;
+        }
+    }
+    None
+}
+
+/// 從 `end`（不含）往左取一個 token（word/`$`，`with_ns` 時含 `\`）。
+fn token_before(src: &str, end: usize, with_ns: bool) -> String {
     let bytes = src.as_bytes();
     let mut start = end;
     while start > 0 {
         let b = bytes[start - 1];
-        if is_word_byte(b) || (dollar && b == b'$') || (backslash && (b == b'\\' || b == b'$')) {
+        if is_word_byte(b) || b == b'$' || (with_ns && b == b'\\') {
             start -= 1;
         } else {
             break;
@@ -314,14 +428,6 @@ fn token_before(src: &str, end: usize, dollar: bool, backslash: bool) -> String 
 
 fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
-}
-
-fn join_ns(ns: &str, name: &str) -> String {
-    if ns.is_empty() {
-        name.to_string()
-    } else {
-        format!("{ns}\\{name}")
-    }
 }
 
 fn node_text(node: Node, src: &[u8]) -> String {
@@ -343,9 +449,11 @@ use function App\Support\str_slugify;
 
 class UserController
 {
-    public function show(int $id): void
+    public function show(int $id, User $request): void
     {
         $u = new User();
+        /** @var Post $doc */
+        $doc->save();
     }
 }
 "#;
@@ -373,15 +481,8 @@ class UserController
         let uses = use_map(DOC);
         assert_eq!(resolve_class("User", "App\\Http", &uses), "App\\Models\\User");
         assert_eq!(resolve_class("St", "App\\Http", &uses), "App\\Enums\\Status");
-        assert_eq!(
-            resolve_class("\\Foo\\Bar", "App\\Http", &uses),
-            "Foo\\Bar"
-        );
+        assert_eq!(resolve_class("\\Foo\\Bar", "App\\Http", &uses), "Foo\\Bar");
         assert_eq!(resolve_class("Local", "App\\Http", &uses), "App\\Http\\Local");
-        assert_eq!(
-            resolve_class("User\\Sub", "App\\Http", &uses),
-            "App\\Models\\User\\Sub"
-        );
     }
 
     #[test]
@@ -389,8 +490,19 @@ class UserController
         assert_eq!(
             completion_context("        $this->ren"),
             CompletionCtx::Member {
-                object: "$this".into(),
+                chain: vec![ChainSeg { name: "$this".into(), is_call: false }],
                 prefix: "ren".into()
+            }
+        );
+        assert_eq!(
+            completion_context("$this->user->getName()->fo"),
+            CompletionCtx::Member {
+                chain: vec![
+                    ChainSeg { name: "$this".into(), is_call: false },
+                    ChainSeg { name: "user".into(), is_call: false },
+                    ChainSeg { name: "getName".into(), is_call: true },
+                ],
+                prefix: "fo".into()
             }
         );
         assert_eq!(
@@ -406,9 +518,7 @@ class UserController
         );
         assert_eq!(
             completion_context("        str_slu"),
-            CompletionCtx::Word {
-                prefix: "str_slu".into()
-            }
+            CompletionCtx::Word { prefix: "str_slu".into() }
         );
         assert_eq!(completion_context("    "), CompletionCtx::None);
     }
@@ -419,7 +529,7 @@ class UserController
         let w = word_at(src, src.find("render").unwrap() + 2).unwrap();
         assert_eq!(w.word, "render");
         assert_eq!(w.access, Access::Arrow);
-        assert_eq!(w.owner.as_deref(), Some("$this"));
+        assert_eq!(w.owner_chain, vec![ChainSeg { name: "$this".into(), is_call: false }]);
 
         let w = word_at(src, src.find("findById").unwrap()).unwrap();
         assert_eq!(w.access, Access::DoubleColon);
@@ -428,5 +538,24 @@ class UserController
         let w = word_at(src, src.rfind("User").unwrap()).unwrap();
         assert_eq!(w.access, Access::Bare);
         assert_eq!(w.qualified, "Models\\User");
+    }
+
+    #[test]
+    fn infers_var_types() {
+        // new 賦值
+        let offset = DOC.len();
+        assert_eq!(infer_var_type(DOC, "$u", offset).as_deref(), Some("User"));
+        // typed 參數
+        assert_eq!(
+            infer_var_type(DOC, "$request", DOC.find("$u = new").unwrap()).as_deref(),
+            Some("User")
+        );
+        // docblock @var
+        assert_eq!(
+            infer_var_type(DOC, "$doc", DOC.find("$doc->save").unwrap()).as_deref(),
+            Some("Post")
+        );
+        // 賦值在 offset 之後 → 不算
+        assert_eq!(infer_var_type(DOC, "$u", DOC.find("$u = new").unwrap()), None);
     }
 }

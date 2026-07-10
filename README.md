@@ -5,7 +5,7 @@
 ## 路線圖
 
 - **階段一：VFS 與索引**（✅ 完成）— 檔案監控、tree-sitter-php 解析、全專案 symbol table。實測 14k 檔案專案冷啟動 0.78s、增量更新 < 1ms
-- **階段二：LSP 核心**（進行中）— 已完成：補全（`$this->` 成員、`Class::` 靜態、`new` 類別、全域字首）、跳轉定義（經 use map 解析 FQN）、hover、workspace symbol、didOpen/didChange overlay。待做：尋找引用、繼承鏈（extends/implements）、docblock 型別推導
+- **階段二：LSP 核心**（✅ 完成）— 補全（`$this->`/`$var->` 成員含繼承鏈、`Class::` 靜態、`new` 類別、全域字首）、跳轉定義、hover、尋找引用（全專案 word-boundary 掃描）、workspace symbol、didOpen/didChange overlay。型別推導子集：typed 參數、屬性/回傳型別宣告、`new X()` 賦值、docblock `@var`/`@param`、`->` 鏈式解析（`$this->user->getName()`）。已知限制：無條件分支型別合流、無泛型（`Collection<User>`）、references 為文字比對非語意過濾
 - **階段三：編輯器殼** — Tauri + CodeMirror 6，三面板：編輯區、檔案樹、終端機
 - **階段四：日常剛需** — 自動 `use` 導入、rename、Xdebug（DAP）
 - **階段五：Claude Code 整合** — fork [Claudian](https://github.com/YishenTu/claudian)（MIT）核心層，Node sidecar 跑 Agent SDK，索引包成 MCP server 餵給 Claude

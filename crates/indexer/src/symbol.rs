@@ -40,4 +40,26 @@ pub struct Symbol {
     pub line: u32,
     /// 0-based
     pub column: u32,
+    /// 屬性型別或方法/函式回傳型別，索引時已解析成 FQN
+    /// （`self`/`static`/`parent` 保留原樣，純量不記錄）
+    pub type_hint: Option<String>,
+}
+
+/// 類別（含 interface/trait/enum）的繼承關係，名稱皆為 FQN。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ClassInfo {
+    pub fqn: String,
+    /// extends（interface 可多重繼承）
+    pub parents: Vec<String>,
+    /// implements
+    pub interfaces: Vec<String>,
+    /// use TraitName;
+    pub traits: Vec<String>,
+}
+
+/// 單一檔案的解析結果。
+#[derive(Debug, Clone, Default)]
+pub struct FileData {
+    pub symbols: Vec<Symbol>,
+    pub classes: Vec<ClassInfo>,
 }

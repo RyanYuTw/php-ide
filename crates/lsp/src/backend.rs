@@ -43,28 +43,85 @@ impl Backend {
         self.docs.insert(uri, text);
     }
 
-    /// 把 `->`/`::` 左側的 owner token 解析成類別 FQN。
-    fn resolve_owner(
-        &self,
-        owner: &str,
-        access: Access,
-        src: &str,
-        offset: usize,
-    ) -> Option<String> {
+    /// 把 `::` 左側的 owner token 解析成類別 FQN。
+    fn resolve_static_owner(&self, owner: &str, src: &str, offset: usize) -> Option<String> {
         let scope = analyze::scope_at(src, offset);
-        match access {
-            Access::Arrow if owner == "$this" => scope.class_fqn,
-            Access::DoubleColon if matches!(owner, "self" | "static" | "parent") => {
-                // parent 需要繼承鏈資訊，暫以自身類別代替
-                scope.class_fqn
+        match owner {
+            "self" | "static" => scope.class_fqn,
+            "parent" => {
+                let class = scope.class_fqn?;
+                self.index.class_info(&class)?.parents.first().cloned()
             }
-            Access::DoubleColon => Some(analyze::resolve_class(
+            _ => Some(analyze::resolve_class(
                 owner,
                 &scope.namespace,
                 &analyze::use_map(src),
             )),
-            _ => None,
         }
+    }
+
+    /// `self`/`static`/`parent` 型別提示 → 具體類別 FQN。
+    fn concrete_type(&self, hint: String, owner: &str) -> Option<String> {
+        match hint.as_str() {
+            "self" | "static" => Some(owner.to_string()),
+            "parent" => self.index.class_info(owner)?.parents.first().cloned(),
+            _ => Some(hint),
+        }
+    }
+
+    /// 在類別（含繼承鏈）上找成員，屬性同時嘗試帶 `$` 的 FQN。
+    fn find_member(&self, class_fqn: &str, name: &str) -> Vec<(PathBuf, Symbol)> {
+        let mut classes = vec![class_fqn.to_string()];
+        classes.extend(self.index.ancestors(class_fqn));
+        for class in &classes {
+            let hits = self.index.find_by_fqn(&format!("{class}::{name}"));
+            if !hits.is_empty() {
+                return hits;
+            }
+            let hits = self.index.find_by_fqn(&format!("{class}::${name}"));
+            if !hits.is_empty() {
+                return hits;
+            }
+        }
+        Vec::new()
+    }
+
+    /// 解析 `$var->prop->method()` 這類成員鏈，回傳最後一段的類別 FQN。
+    fn resolve_chain(
+        &self,
+        src: &str,
+        offset: usize,
+        chain: &[analyze::ChainSeg],
+    ) -> Option<String> {
+        let scope = analyze::scope_at(src, offset);
+        let uses = analyze::use_map(src);
+        let first = chain.first()?;
+
+        let mut current = if first.name == "$this" {
+            scope.class_fqn.clone()?
+        } else if first.name.starts_with('$') {
+            let raw = analyze::infer_var_type(src, &first.name, offset)?;
+            let hint = analyze::resolve_type_hint(&raw, &scope.namespace, &uses)?;
+            match hint.as_str() {
+                "self" | "static" | "parent" => scope.class_fqn.clone()?,
+                _ => hint,
+            }
+        } else if first.is_call {
+            // 全域函式呼叫的回傳型別
+            let fqn = analyze::resolve_class(&first.name, &scope.namespace, &uses);
+            let hits = self.index.find_by_fqn(&fqn);
+            let hint = hits.iter().find_map(|(_, s)| s.type_hint.clone())?;
+            self.concrete_type(hint, &fqn)?
+        } else {
+            return None;
+        };
+
+        for seg in &chain[1..] {
+            let hits = self.find_member(&current, &seg.name);
+            let hint = hits.iter().find_map(|(_, s)| s.type_hint.clone())?;
+            current = self.concrete_type(hint, &current)?;
+        }
+        Some(current)
     }
 
     /// 游標下識別字 → 索引中的定義位置候選。
@@ -74,15 +131,16 @@ impl Backend {
         };
         match word.access {
             Access::Arrow | Access::DoubleColon => {
-                let owner = word.owner.as_deref().unwrap_or("");
-                if let Some(class_fqn) = self.resolve_owner(owner, word.access, src, offset) {
-                    let mut hits = self.index.find_by_fqn(&format!("{class_fqn}::{}", word.word));
-                    if hits.is_empty() {
-                        // 屬性 FQN 帶 $
-                        hits = self
-                            .index
-                            .find_by_fqn(&format!("{class_fqn}::${}", word.word));
-                    }
+                let class_fqn = match word.access {
+                    Access::Arrow => self.resolve_chain(src, offset, &word.owner_chain),
+                    _ => self.resolve_static_owner(
+                        word.owner.as_deref().unwrap_or(""),
+                        src,
+                        offset,
+                    ),
+                };
+                if let Some(class_fqn) = class_fqn {
+                    let hits = self.find_member(&class_fqn, &word.word);
                     if !hits.is_empty() {
                         return hits;
                     }
@@ -193,6 +251,7 @@ impl LanguageServer for Backend {
                     ..Default::default()
                 }),
                 definition_provider: Some(OneOf::Left(true)),
+                references_provider: Some(OneOf::Left(true)),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 workspace_symbol_provider: Some(OneOf::Left(true)),
                 ..Default::default()
@@ -259,26 +318,23 @@ impl LanguageServer for Backend {
                     .starts_with(&p.to_lowercase());
 
         let items: Vec<CompletionItem> = match ctx {
-            CompletionCtx::Member { object, prefix } => {
-                let Some(class_fqn) = self.resolve_owner(&object, Access::Arrow, &src, offset)
-                else {
+            CompletionCtx::Member { chain, prefix } => {
+                let Some(class_fqn) = self.resolve_chain(&src, offset, &chain) else {
                     return Ok(None);
                 };
                 self.index
-                    .members_of(&class_fqn)
+                    .members_of_inherited(&class_fqn)
                     .iter()
                     .filter(|(_, s)| starts_with(s, &prefix))
                     .map(|(p, s)| Self::completion_item(p, s, true))
                     .collect()
             }
             CompletionCtx::Static { class, prefix } => {
-                let Some(class_fqn) =
-                    self.resolve_owner(&class, Access::DoubleColon, &src, offset)
-                else {
+                let Some(class_fqn) = self.resolve_static_owner(&class, &src, offset) else {
                     return Ok(None);
                 };
                 self.index
-                    .members_of(&class_fqn)
+                    .members_of_inherited(&class_fqn)
                     .iter()
                     .filter(|(_, s)| starts_with(s, &prefix))
                     .map(|(p, s)| Self::completion_item(p, s, false))
@@ -321,6 +377,36 @@ impl LanguageServer for Backend {
         } else {
             Ok(Some(GotoDefinitionResponse::Array(locations)))
         }
+    }
+
+    async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {
+        let uri = params.text_document_position.text_document.uri;
+        let pos = params.text_document_position.position;
+        let Some(src) = self.doc_text(&uri) else {
+            return Ok(None);
+        };
+        let offset = analyze::byte_offset(&src, pos.line, pos.character);
+        let Some(word) = analyze::word_at(&src, offset) else {
+            return Ok(None);
+        };
+        // 未存檔的 overlay 內容優先於磁碟
+        let overlays: std::collections::HashMap<PathBuf, String> = self
+            .docs
+            .iter()
+            .filter_map(|e| Some((e.key().to_file_path().ok()?, e.value().clone())))
+            .collect();
+        let locations: Vec<Location> = self
+            .index
+            .find_references(&word.word, &overlays, 500)
+            .into_iter()
+            .filter_map(|(path, line, col)| {
+                let uri = Url::from_file_path(&path).ok()?;
+                let start = Position::new(line, col);
+                let end = Position::new(line, col + word.word.len() as u32);
+                Some(Location::new(uri, Range::new(start, end)))
+            })
+            .collect();
+        Ok(Some(locations))
     }
 
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
