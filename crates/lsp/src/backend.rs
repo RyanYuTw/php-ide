@@ -1,0 +1,398 @@
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use dashmap::DashMap;
+use indexer::{Index, Symbol, SymbolKind};
+use tower_lsp::jsonrpc::Result;
+use tower_lsp::lsp_types::*;
+use tower_lsp::{Client, LanguageServer};
+
+use crate::analyze::{self, Access, CompletionCtx};
+
+pub struct Backend {
+    client: Client,
+    index: Arc<Index>,
+    docs: DashMap<Url, String>,
+    root: Mutex<Option<PathBuf>>,
+}
+
+impl Backend {
+    pub fn new(client: Client) -> Self {
+        Self {
+            client,
+            index: Arc::new(Index::new()),
+            docs: DashMap::new(),
+            root: Mutex::new(None),
+        }
+    }
+
+    /// 開啟中的文件優先用 overlay 內容，否則讀磁碟。
+    fn doc_text(&self, uri: &Url) -> Option<String> {
+        if let Some(text) = self.docs.get(uri) {
+            return Some(text.clone());
+        }
+        std::fs::read(uri.to_file_path().ok()?)
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+    }
+
+    fn update_doc(&self, uri: Url, text: String) {
+        if let Ok(path) = uri.to_file_path() {
+            self.index.index_source(&path, &text);
+        }
+        self.docs.insert(uri, text);
+    }
+
+    /// 把 `->`/`::` 左側的 owner token 解析成類別 FQN。
+    fn resolve_owner(
+        &self,
+        owner: &str,
+        access: Access,
+        src: &str,
+        offset: usize,
+    ) -> Option<String> {
+        let scope = analyze::scope_at(src, offset);
+        match access {
+            Access::Arrow if owner == "$this" => scope.class_fqn,
+            Access::DoubleColon if matches!(owner, "self" | "static" | "parent") => {
+                // parent 需要繼承鏈資訊，暫以自身類別代替
+                scope.class_fqn
+            }
+            Access::DoubleColon => Some(analyze::resolve_class(
+                owner,
+                &scope.namespace,
+                &analyze::use_map(src),
+            )),
+            _ => None,
+        }
+    }
+
+    /// 游標下識別字 → 索引中的定義位置候選。
+    fn resolve_word(&self, src: &str, offset: usize) -> Vec<(PathBuf, Symbol)> {
+        let Some(word) = analyze::word_at(src, offset) else {
+            return Vec::new();
+        };
+        match word.access {
+            Access::Arrow | Access::DoubleColon => {
+                let owner = word.owner.as_deref().unwrap_or("");
+                if let Some(class_fqn) = self.resolve_owner(owner, word.access, src, offset) {
+                    let mut hits = self.index.find_by_fqn(&format!("{class_fqn}::{}", word.word));
+                    if hits.is_empty() {
+                        // 屬性 FQN 帶 $
+                        hits = self
+                            .index
+                            .find_by_fqn(&format!("{class_fqn}::${}", word.word));
+                    }
+                    if !hits.is_empty() {
+                        return hits;
+                    }
+                }
+                // owner 型別不明（如 $u->getName()）：退回全索引同名成員
+                self.index
+                    .find_by_name(&word.word)
+                    .into_iter()
+                    .filter(|(_, s)| {
+                        matches!(
+                            s.kind,
+                            SymbolKind::Method
+                                | SymbolKind::Property
+                                | SymbolKind::Constant
+                                | SymbolKind::EnumCase
+                        )
+                    })
+                    .collect()
+            }
+            Access::Bare => {
+                let scope = analyze::scope_at(src, offset);
+                let uses = analyze::use_map(src);
+                let fqn = analyze::resolve_class(&word.qualified, &scope.namespace, &uses);
+                let mut hits = self.index.find_by_fqn(&fqn);
+                if hits.is_empty() {
+                    // 全域函式/常數不套 namespace 解析
+                    hits = self.index.find_by_fqn(&word.qualified);
+                }
+                if hits.is_empty() {
+                    hits = self.index.find_by_name(&word.word);
+                }
+                hits
+            }
+        }
+    }
+
+    fn location(path: &PathBuf, sym: &Symbol) -> Option<Location> {
+        let uri = Url::from_file_path(path).ok()?;
+        let pos = Position::new(sym.line, sym.column);
+        Some(Location::new(uri, Range::new(pos, pos)))
+    }
+
+    fn completion_item(path: &PathBuf, sym: &Symbol, member_access: bool) -> CompletionItem {
+        let kind = match sym.kind {
+            SymbolKind::Class => CompletionItemKind::CLASS,
+            SymbolKind::Interface => CompletionItemKind::INTERFACE,
+            SymbolKind::Trait => CompletionItemKind::CLASS,
+            SymbolKind::Enum => CompletionItemKind::ENUM,
+            SymbolKind::EnumCase => CompletionItemKind::ENUM_MEMBER,
+            SymbolKind::Function => CompletionItemKind::FUNCTION,
+            SymbolKind::Method => CompletionItemKind::METHOD,
+            SymbolKind::Constant => CompletionItemKind::CONSTANT,
+            SymbolKind::Property => CompletionItemKind::PROPERTY,
+        };
+        // `->` 之後的屬性存取不帶 $
+        let label = if member_access && sym.kind == SymbolKind::Property {
+            sym.name.trim_start_matches('$').to_string()
+        } else {
+            sym.name.clone()
+        };
+        CompletionItem {
+            label,
+            kind: Some(kind),
+            detail: Some(sym.fqn.clone()),
+            label_details: Some(CompletionItemLabelDetails {
+                detail: None,
+                description: path.file_name().map(|f| f.to_string_lossy().into_owned()),
+            }),
+            ..Default::default()
+        }
+    }
+}
+
+const TYPE_KINDS: &[SymbolKind] = &[
+    SymbolKind::Class,
+    SymbolKind::Interface,
+    SymbolKind::Trait,
+    SymbolKind::Enum,
+];
+const WORD_KINDS: &[SymbolKind] = &[
+    SymbolKind::Class,
+    SymbolKind::Interface,
+    SymbolKind::Trait,
+    SymbolKind::Enum,
+    SymbolKind::Function,
+    SymbolKind::Constant,
+];
+
+#[tower_lsp::async_trait]
+impl LanguageServer for Backend {
+    async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
+        if let Some(root) = params.root_uri.and_then(|u| u.to_file_path().ok()) {
+            *self.root.lock().unwrap() = Some(root);
+        }
+        Ok(InitializeResult {
+            server_info: Some(ServerInfo {
+                name: "phpls".into(),
+                version: Some(env!("CARGO_PKG_VERSION").into()),
+            }),
+            capabilities: ServerCapabilities {
+                text_document_sync: Some(TextDocumentSyncCapability::Kind(
+                    TextDocumentSyncKind::FULL,
+                )),
+                completion_provider: Some(CompletionOptions {
+                    trigger_characters: Some(
+                        [">", ":", "\\", "$"].iter().map(|s| s.to_string()).collect(),
+                    ),
+                    ..Default::default()
+                }),
+                definition_provider: Some(OneOf::Left(true)),
+                hover_provider: Some(HoverProviderCapability::Simple(true)),
+                workspace_symbol_provider: Some(OneOf::Left(true)),
+                ..Default::default()
+            },
+        })
+    }
+
+    async fn initialized(&self, _: InitializedParams) {
+        let root = self.root.lock().unwrap().clone();
+        let Some(root) = root else { return };
+        let index = Arc::clone(&self.index);
+        let client = self.client.clone();
+        tokio::task::spawn_blocking(move || index.index_dir(&root))
+            .await
+            .map(|stats| async move {
+                client
+                    .log_message(
+                        MessageType::INFO,
+                        format!(
+                            "索引完成：{} 檔案、{} 符號，耗時 {:.2?}",
+                            stats.files, stats.symbols, stats.elapsed
+                        ),
+                    )
+                    .await;
+            })
+            .unwrap()
+            .await;
+    }
+
+    async fn shutdown(&self) -> Result<()> {
+        Ok(())
+    }
+
+    async fn did_open(&self, params: DidOpenTextDocumentParams) {
+        self.update_doc(params.text_document.uri, params.text_document.text);
+    }
+
+    async fn did_change(&self, params: DidChangeTextDocumentParams) {
+        // FULL sync：最後一筆變更即完整內容
+        if let Some(change) = params.content_changes.into_iter().last() {
+            self.update_doc(params.text_document.uri, change.text);
+        }
+    }
+
+    async fn did_close(&self, params: DidCloseTextDocumentParams) {
+        self.docs.remove(&params.text_document.uri);
+    }
+
+    async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
+        let uri = params.text_document_position.text_document.uri;
+        let pos = params.text_document_position.position;
+        let Some(src) = self.doc_text(&uri) else {
+            return Ok(None);
+        };
+        let offset = analyze::byte_offset(&src, pos.line, pos.character);
+        let line_start = src[..offset].rfind('\n').map_or(0, |i| i + 1);
+        let ctx = analyze::completion_context(&src[line_start..offset]);
+
+        let starts_with =
+            |s: &Symbol, p: &str| s.name.to_lowercase().starts_with(&p.to_lowercase())
+                || s.name
+                    .trim_start_matches('$')
+                    .to_lowercase()
+                    .starts_with(&p.to_lowercase());
+
+        let items: Vec<CompletionItem> = match ctx {
+            CompletionCtx::Member { object, prefix } => {
+                let Some(class_fqn) = self.resolve_owner(&object, Access::Arrow, &src, offset)
+                else {
+                    return Ok(None);
+                };
+                self.index
+                    .members_of(&class_fqn)
+                    .iter()
+                    .filter(|(_, s)| starts_with(s, &prefix))
+                    .map(|(p, s)| Self::completion_item(p, s, true))
+                    .collect()
+            }
+            CompletionCtx::Static { class, prefix } => {
+                let Some(class_fqn) =
+                    self.resolve_owner(&class, Access::DoubleColon, &src, offset)
+                else {
+                    return Ok(None);
+                };
+                self.index
+                    .members_of(&class_fqn)
+                    .iter()
+                    .filter(|(_, s)| starts_with(s, &prefix))
+                    .map(|(p, s)| Self::completion_item(p, s, false))
+                    .collect()
+            }
+            CompletionCtx::ClassName { prefix } => self
+                .index
+                .complete(&prefix, Some(TYPE_KINDS), 200)
+                .iter()
+                .map(|(p, s)| Self::completion_item(p, s, false))
+                .collect(),
+            CompletionCtx::Word { prefix } => self
+                .index
+                .complete(&prefix, Some(WORD_KINDS), 200)
+                .iter()
+                .map(|(p, s)| Self::completion_item(p, s, false))
+                .collect(),
+            CompletionCtx::None => return Ok(None),
+        };
+        Ok(Some(CompletionResponse::Array(items)))
+    }
+
+    async fn goto_definition(
+        &self,
+        params: GotoDefinitionParams,
+    ) -> Result<Option<GotoDefinitionResponse>> {
+        let uri = params.text_document_position_params.text_document.uri;
+        let pos = params.text_document_position_params.position;
+        let Some(src) = self.doc_text(&uri) else {
+            return Ok(None);
+        };
+        let offset = analyze::byte_offset(&src, pos.line, pos.character);
+        let locations: Vec<Location> = self
+            .resolve_word(&src, offset)
+            .iter()
+            .filter_map(|(p, s)| Self::location(p, s))
+            .collect();
+        if locations.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(GotoDefinitionResponse::Array(locations)))
+        }
+    }
+
+    async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
+        let uri = params.text_document_position_params.text_document.uri;
+        let pos = params.text_document_position_params.position;
+        let Some(src) = self.doc_text(&uri) else {
+            return Ok(None);
+        };
+        let offset = analyze::byte_offset(&src, pos.line, pos.character);
+        let hits = self.resolve_word(&src, offset);
+        let Some((path, sym)) = hits.first() else {
+            return Ok(None);
+        };
+
+        // 宣告行原文當簽名顯示
+        let decl_line = Url::from_file_path(path)
+            .ok()
+            .and_then(|u| self.doc_text(&u))
+            .and_then(|text| text.lines().nth(sym.line as usize).map(str::to_string))
+            .map(|l| l.trim().to_string())
+            .unwrap_or_default();
+
+        let value = format!(
+            "```php\n{decl_line}\n```\n**{}** `{}`\n\n{}:{}",
+            sym.kind.label(),
+            sym.fqn,
+            path.display(),
+            sym.line + 1
+        );
+        Ok(Some(Hover {
+            contents: HoverContents::Markup(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value,
+            }),
+            range: None,
+        }))
+    }
+
+    async fn symbol(
+        &self,
+        params: WorkspaceSymbolParams,
+    ) -> Result<Option<Vec<SymbolInformation>>> {
+        let hits = self.index.query(&params.query);
+        let infos = hits
+            .iter()
+            .take(200)
+            .filter_map(|(path, sym)| {
+                let kind = match sym.kind {
+                    SymbolKind::Class => tower_lsp::lsp_types::SymbolKind::CLASS,
+                    SymbolKind::Interface => tower_lsp::lsp_types::SymbolKind::INTERFACE,
+                    SymbolKind::Trait => tower_lsp::lsp_types::SymbolKind::CLASS,
+                    SymbolKind::Enum => tower_lsp::lsp_types::SymbolKind::ENUM,
+                    SymbolKind::EnumCase => tower_lsp::lsp_types::SymbolKind::ENUM_MEMBER,
+                    SymbolKind::Function => tower_lsp::lsp_types::SymbolKind::FUNCTION,
+                    SymbolKind::Method => tower_lsp::lsp_types::SymbolKind::METHOD,
+                    SymbolKind::Constant => tower_lsp::lsp_types::SymbolKind::CONSTANT,
+                    SymbolKind::Property => tower_lsp::lsp_types::SymbolKind::PROPERTY,
+                };
+                #[allow(deprecated)]
+                Some(SymbolInformation {
+                    name: sym.name.clone(),
+                    kind,
+                    tags: None,
+                    deprecated: None,
+                    location: Self::location(path, sym)?,
+                    container_name: sym
+                        .fqn
+                        .rsplit_once(['\\', ':'])
+                        .map(|(head, _)| head.trim_end_matches(':').to_string()),
+                })
+            })
+            .collect();
+        Ok(Some(infos))
+    }
+}

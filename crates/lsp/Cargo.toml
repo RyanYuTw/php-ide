@@ -1,0 +1,18 @@
+[package]
+name = "phpls-lsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "phpls-lsp"
+path = "src/main.rs"
+
+[dependencies]
+indexer = { path = "../indexer" }
+tower-lsp.workspace = true
+tokio.workspace = true
+tree-sitter.workspace = true
+tree-sitter-php.workspace = true
+dashmap.workspace = true
+anyhow.workspace = true

@@ -67,10 +67,15 @@ impl Index {
     pub fn index_file(&self, path: &Path) -> anyhow::Result<usize> {
         let bytes = std::fs::read(path)?;
         let src = String::from_utf8_lossy(&bytes);
-        let symbols = parse_symbols(&src);
+        Ok(self.index_source(path, &src))
+    }
+
+    /// 以記憶體中的原始碼索引（編輯器未存檔的 overlay 內容）。
+    pub fn index_source(&self, path: &Path, src: &str) -> usize {
+        let symbols = parse_symbols(src);
         let count = symbols.len();
         self.files.insert(path.to_path_buf(), symbols);
-        Ok(count)
+        count
     }
 
     pub fn remove_file(&self, path: &Path) -> bool {
@@ -104,6 +109,76 @@ impl Index {
             b_exact.cmp(&a_exact).then_with(|| a.fqn.cmp(&b.fqn))
         });
         hits
+    }
+
+    /// FQN 精確比對（不分大小寫，PHP 類別/函式名不分大小寫）。
+    pub fn find_by_fqn(&self, fqn: &str) -> Vec<(PathBuf, Symbol)> {
+        let target = fqn.to_lowercase();
+        self.collect_matching(|s| s.fqn.to_lowercase() == target)
+    }
+
+    /// 短名稱精確比對（不分大小寫）。
+    pub fn find_by_name(&self, name: &str) -> Vec<(PathBuf, Symbol)> {
+        let target = name.to_lowercase();
+        self.collect_matching(|s| s.name.to_lowercase() == target)
+    }
+
+    /// 類別（或 interface/trait/enum）的所有成員。
+    /// 成員必定與類別宣告同檔，先定位類別再掃該檔即可。
+    pub fn members_of(&self, class_fqn: &str) -> Vec<(PathBuf, Symbol)> {
+        let prefix = format!("{}::", class_fqn.to_lowercase());
+        self.find_by_fqn(class_fqn)
+            .into_iter()
+            .filter_map(|(path, _)| self.files.get(&path).map(|e| (path, e.value().clone())))
+            .flat_map(|(path, symbols)| {
+                symbols
+                    .into_iter()
+                    .filter(|s| s.fqn.to_lowercase().starts_with(&prefix))
+                    .map(move |s| (path.clone(), s))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// 短名稱字首補全（不分大小寫），可限定符號種類。
+    pub fn complete(
+        &self,
+        prefix: &str,
+        kinds: Option<&[crate::symbol::SymbolKind]>,
+        limit: usize,
+    ) -> Vec<(PathBuf, Symbol)> {
+        let prefix = prefix.to_lowercase();
+        let mut hits = Vec::new();
+        for entry in self.files.iter() {
+            for s in entry.value() {
+                if kinds.is_some_and(|ks| !ks.contains(&s.kind)) {
+                    continue;
+                }
+                if s.name.to_lowercase().starts_with(&prefix) {
+                    hits.push((entry.key().clone(), s.clone()));
+                    if hits.len() >= limit {
+                        return hits;
+                    }
+                }
+            }
+        }
+        hits
+    }
+
+    fn collect_matching(&self, pred: impl Fn(&Symbol) -> bool) -> Vec<(PathBuf, Symbol)> {
+        self.files
+            .iter()
+            .flat_map(|entry| {
+                let path = entry.key().clone();
+                entry
+                    .value()
+                    .iter()
+                    .filter(|s| pred(s))
+                    .cloned()
+                    .map(|s| (path.clone(), s))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
     pub fn file_count(&self) -> usize {

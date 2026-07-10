@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""phpls-lsp 端對端驗證：stdio JSON-RPC 走 initialize → didOpen → 四大功能。"""
+import json
+import pathlib
+import subprocess
+import sys
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+FIXTURES = ROOT / "fixtures"
+BIN = ROOT / "target" / "debug" / "phpls-lsp"
+
+PLAYGROUND = """<?php
+
+namespace App\\Http;
+
+use App\\Models\\User;
+use App\\Enums\\Status;
+
+class UserController
+{
+    private User $user;
+
+    public function show(int $id): void
+    {
+        $u = new User();
+        $u->getName();
+        $this->render();
+        User::findById($id);
+        Status::Active;
+        str_slugify('Hello');
+    }
+
+    private function render(): void {}
+}
+"""
+
+
+class Lsp:
+    def __init__(self):
+        self.proc = subprocess.Popen(
+            [str(BIN)], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        )
+        self.next_id = 0
+
+    def send(self, method, params, notification=False):
+        msg = {"jsonrpc": "2.0", "method": method, "params": params}
+        if not notification:
+            self.next_id += 1
+            msg["id"] = self.next_id
+        raw = json.dumps(msg).encode()
+        self.proc.stdin.write(f"Content-Length: {len(raw)}\r\n\r\n".encode() + raw)
+        self.proc.stdin.flush()
+        return None if notification else self.wait(self.next_id)
+
+    def read_msg(self):
+        headers = {}
+        while True:
+            line = self.proc.stdout.readline().decode().strip()
+            if not line:
+                break
+            key, _, value = line.partition(":")
+            headers[key.lower()] = value.strip()
+        length = int(headers["content-length"])
+        return json.loads(self.proc.stdout.read(length))
+
+    def wait(self, msg_id):
+        while True:
+            msg = self.read_msg()
+            if msg.get("id") == msg_id and "method" not in msg:
+                return msg.get("result")
+
+
+def pos(text, needle, delta=0):
+    """把子字串位置轉成 LSP Position（needle 起點 + delta）。"""
+    offset = text.index(needle) + delta
+    line = text.count("\n", 0, offset)
+    character = offset - (text.rfind("\n", 0, offset) + 1)
+    return {"line": line, "character": character}
+
+
+failures = []
+
+
+def check(name, cond, detail=""):
+    status = "PASS" if cond else "FAIL"
+    print(f"  [{status}] {name}" + ("" if cond else f" — {detail}"))
+    if not cond:
+        failures.append(name)
+
+
+def main():
+    lsp = Lsp()
+    lsp.send("initialize", {
+        "processId": None,
+        "rootUri": FIXTURES.as_uri(),
+        "capabilities": {},
+    })
+    lsp.send("initialized", {}, notification=True)
+    time.sleep(1.0)  # 等背景索引完成
+
+    uri = (FIXTURES / "Playground.php").as_uri()  # 虛擬文件，不落盤
+    lsp.send("textDocument/didOpen", {
+        "textDocument": {"uri": uri, "languageId": "php", "version": 1,
+                         "text": PLAYGROUND},
+    }, notification=True)
+
+    doc = {"textDocument": {"uri": uri}}
+
+    # 1. $this-> 成員補全
+    items = lsp.send("textDocument/completion",
+                     {**doc, "position": pos(PLAYGROUND, "$this->render", 7)})
+    labels = {i["label"] for i in (items or [])}
+    check("completion $this-> 含自身方法", {"show", "render"} <= labels, str(labels))
+    check("completion $this-> 含屬性(去 $)", "user" in labels, str(labels))
+
+    # 2. Class:: 靜態補全（經 use map 解析 User）
+    items = lsp.send("textDocument/completion",
+                     {**doc, "position": pos(PLAYGROUND, "User::findById", 6)})
+    labels = {i["label"] for i in (items or [])}
+    check("completion User:: 含靜態方法與常數",
+          {"findById", "STATUS_ACTIVE"} <= labels, str(labels))
+
+    # 3. 定義跳轉：new User() → User.php
+    locs = lsp.send("textDocument/definition",
+                    {**doc, "position": pos(PLAYGROUND, "new User", 4)})
+    files = [l["uri"].split("/")[-1] for l in (locs or [])]
+    check("definition new User → User.php", files == ["User.php"], str(files))
+
+    # 4. 定義跳轉：$u->getName()（owner 型別不明 → 名稱退回）
+    locs = lsp.send("textDocument/definition",
+                    {**doc, "position": pos(PLAYGROUND, "getName")})
+    files = [l["uri"].split("/")[-1] for l in (locs or [])]
+    check("definition ->getName → User.php", "User.php" in files, str(files))
+
+    # 5. hover：Status::Active（enum case）
+    hover = lsp.send("textDocument/hover",
+                     {**doc, "position": pos(PLAYGROUND, "Status::Active", 8)})
+    value = (hover or {}).get("contents", {}).get("value", "")
+    check("hover Status::Active 顯示 FQN", "App\\Enums\\Status::Active" in value, value)
+
+    # 6. workspace/symbol
+    syms = lsp.send("workspace/symbol", {"query": "slugify"})
+    names = [s["name"] for s in (syms or [])]
+    check("workspace/symbol slugify", "str_slugify" in names, str(names))
+
+    lsp.send("shutdown", {})
+    lsp.send("exit", {}, notification=True)
+    lsp.proc.stdin.close()
+    try:
+        lsp.proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        lsp.proc.kill()
+
+    if failures:
+        print(f"\n{len(failures)} 項失敗")
+        sys.exit(1)
+    print("\n全部通過")
+
+
+if __name__ == "__main__":
+    main()
