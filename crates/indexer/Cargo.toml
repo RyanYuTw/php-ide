@@ -1,0 +1,16 @@
+[package]
+name = "indexer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tree-sitter.workspace = true
+tree-sitter-php.workspace = true
+notify.workspace = true
+notify-debouncer-full.workspace = true
+ignore.workspace = true
+rayon.workspace = true
+dashmap.workspace = true
+anyhow.workspace = true
+serde.workspace = true
