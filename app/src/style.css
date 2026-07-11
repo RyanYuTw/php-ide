@@ -114,6 +114,20 @@ body { background: var(--bg); color: var(--fg); }
 }
 #terminal { height: 100%; }
 
+.rename-input {
+  position: fixed;
+  z-index: 100;
+  background: var(--bg-panel);
+  color: var(--fg);
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+  font-size: 13px;
+  outline: none;
+  min-width: 160px;
+}
+
 .placeholder {
   display: flex;
   height: 100%;

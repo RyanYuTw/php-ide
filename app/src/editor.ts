@@ -8,8 +8,13 @@ import { EditorView, keymap, lineNumbers, highlightActiveLine } from "@codemirro
 import { oneDark } from "@codemirror/theme-one-dark";
 import { invoke } from "@tauri-apps/api/core";
 
-import { LspClient } from "./lsp/client";
-import { lspExtensions, cmOffset, type OpenTarget } from "./lsp/cm";
+import { LspClient, uriToPath } from "./lsp/client";
+import {
+  lspExtensions,
+  cmOffset,
+  type OpenTarget,
+  type WorkspaceChanges,
+} from "./lsp/cm";
 
 interface Tab {
   path: string;
@@ -56,6 +61,36 @@ export class Editor {
     this.renderTabLabel(tab);
   }
 
+  /** 套用跨檔編輯（rename）：開啟中的分頁走 dispatch，其餘直接改磁碟。 */
+  async applyWorkspaceEdit(changes: WorkspaceChanges): Promise<void> {
+    for (const [uri, edits] of Object.entries(changes)) {
+      const path = uriToPath(uri);
+      const tab = this.tabs.get(path);
+      if (tab) {
+        tab.view.dispatch({
+          changes: edits.map((e) => ({
+            from: cmOffset(tab.view.state.doc, e.range.start),
+            to: cmOffset(tab.view.state.doc, e.range.end),
+            insert: e.newText,
+          })),
+        });
+      } else {
+        let text = await invoke<string>("read_file", { path });
+        // 由後往前套，位移不互相影響
+        const sorted = [...edits].sort(
+          (a, b) => b.range.start.line - a.range.start.line
+            || b.range.start.character - a.range.start.character,
+        );
+        for (const e of sorted) {
+          const from = offsetInText(text, e.range.start);
+          const to = offsetInText(text, e.range.end);
+          text = text.slice(0, from) + e.newText + text.slice(to);
+        }
+        await invoke("write_file", { path, content: text });
+      }
+    }
+  }
+
   private createTab(path: string, text: string): Tab {
     const tab: Tab = { path, view: null as unknown as EditorView, dirty: false, el: document.createElement("div") };
 
@@ -83,7 +118,14 @@ export class Editor {
     ];
     if (path.endsWith(".php")) {
       extensions.push(php());
-      extensions.push(lspExtensions(this.lsp, path, (target) => void this.open(target.path, target)));
+      extensions.push(
+        lspExtensions(
+          this.lsp,
+          path,
+          (target) => void this.open(target.path, target),
+          (changes) => this.applyWorkspaceEdit(changes),
+        ),
+      );
     }
 
     tab.view = new EditorView({ state: EditorState.create({ doc: text, extensions }) });
@@ -140,4 +182,18 @@ export class Editor {
     div.textContent = "開啟資料夾後，點檔案開始編輯";
     this.editorEl.replaceChildren(div);
   }
+}
+
+/** LSP Position → 純字串 offset（UTF-16 與 JS string 一致）。 */
+function offsetInText(text: string, pos: { line: number; character: number }): number {
+  let offset = 0;
+  let line = 0;
+  while (line < pos.line) {
+    const next = text.indexOf("\n", offset);
+    if (next === -1) return text.length;
+    offset = next + 1;
+    line++;
+  }
+  const lineEnd = text.indexOf("\n", offset);
+  return Math.min(offset + pos.character, lineEnd === -1 ? text.length : lineEnd);
 }

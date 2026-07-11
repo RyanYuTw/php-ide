@@ -212,6 +212,47 @@ impl Backend {
             ..Default::default()
         }
     }
+
+    /// 頂層補全（類別名／全域字首）：他 namespace 的類別自動附 `use` 導入編輯。
+    fn complete_toplevel(
+        &self,
+        src: &str,
+        offset: usize,
+        prefix: &str,
+        kinds: &[SymbolKind],
+    ) -> Vec<CompletionItem> {
+        let scope = analyze::scope_at(src, offset);
+        let uses = analyze::use_map(src);
+        let imported: std::collections::HashSet<&str> =
+            uses.values().map(String::as_str).collect();
+        // 使用者若打 FQN（含 `\`）就不自動導入
+        let want_import = !prefix.contains('\\');
+
+        self.index
+            .complete(prefix, Some(kinds), 200)
+            .iter()
+            .map(|(p, s)| {
+                let mut item = Self::completion_item(p, s, false);
+                let is_type = matches!(
+                    s.kind,
+                    SymbolKind::Class | SymbolKind::Interface | SymbolKind::Trait | SymbolKind::Enum
+                );
+                if want_import && is_type {
+                    if let Some((ns, _)) = s.fqn.rsplit_once('\\') {
+                        if ns != scope.namespace && !imported.contains(s.fqn.as_str()) {
+                            let (line, new_text) = analyze::use_insert_edit(src, &s.fqn);
+                            let pos = Position::new(line, 0);
+                            item.additional_text_edits = Some(vec![TextEdit {
+                                range: Range::new(pos, pos),
+                                new_text,
+                            }]);
+                        }
+                    }
+                }
+                item
+            })
+            .collect()
+    }
 }
 
 const TYPE_KINDS: &[SymbolKind] = &[
@@ -254,6 +295,10 @@ impl LanguageServer for Backend {
                 references_provider: Some(OneOf::Left(true)),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 workspace_symbol_provider: Some(OneOf::Left(true)),
+                rename_provider: Some(OneOf::Right(RenameOptions {
+                    prepare_provider: Some(true),
+                    work_done_progress_options: Default::default(),
+                })),
                 ..Default::default()
             },
         })
@@ -264,6 +309,7 @@ impl LanguageServer for Backend {
         let Some(root) = root else { return };
         let index = Arc::clone(&self.index);
         let client = self.client.clone();
+        let watch_root = root.clone();
         tokio::task::spawn_blocking(move || index.index_dir(&root))
             .await
             .map(|stats| async move {
@@ -279,6 +325,11 @@ impl LanguageServer for Backend {
             })
             .unwrap()
             .await;
+        // 磁碟變動（rename 寫回、git 操作、composer）自動增量更新索引
+        let index = Arc::clone(&self.index);
+        std::thread::spawn(move || {
+            let _ = indexer::watcher::watch(&index, &watch_root, |_, _, _| {});
+        });
     }
 
     async fn shutdown(&self) -> Result<()> {
@@ -340,18 +391,12 @@ impl LanguageServer for Backend {
                     .map(|(p, s)| Self::completion_item(p, s, false))
                     .collect()
             }
-            CompletionCtx::ClassName { prefix } => self
-                .index
-                .complete(&prefix, Some(TYPE_KINDS), 200)
-                .iter()
-                .map(|(p, s)| Self::completion_item(p, s, false))
-                .collect(),
-            CompletionCtx::Word { prefix } => self
-                .index
-                .complete(&prefix, Some(WORD_KINDS), 200)
-                .iter()
-                .map(|(p, s)| Self::completion_item(p, s, false))
-                .collect(),
+            CompletionCtx::ClassName { prefix } => {
+                self.complete_toplevel(&src, offset, &prefix, TYPE_KINDS)
+            }
+            CompletionCtx::Word { prefix } => {
+                self.complete_toplevel(&src, offset, &prefix, WORD_KINDS)
+            }
             CompletionCtx::None => return Ok(None),
         };
         Ok(Some(CompletionResponse::Array(items)))
@@ -407,6 +452,77 @@ impl LanguageServer for Backend {
             })
             .collect();
         Ok(Some(locations))
+    }
+
+    async fn prepare_rename(
+        &self,
+        params: TextDocumentPositionParams,
+    ) -> Result<Option<PrepareRenameResponse>> {
+        let Some(src) = self.doc_text(&params.text_document.uri) else {
+            return Ok(None);
+        };
+        let offset = analyze::byte_offset(&src, params.position.line, params.position.character);
+        let Some((start, end)) = analyze::word_range_at(&src, offset) else {
+            return Ok(None);
+        };
+        let (sl, sc) = analyze::position_of(&src, start);
+        let (el, ec) = analyze::position_of(&src, end);
+        Ok(Some(PrepareRenameResponse::Range(Range::new(
+            Position::new(sl, sc),
+            Position::new(el, ec),
+        ))))
+    }
+
+    async fn rename(&self, params: RenameParams) -> Result<Option<WorkspaceEdit>> {
+        let uri = params.text_document_position.text_document.uri;
+        let pos = params.text_document_position.position;
+        let new_name = params.new_name.trim_start_matches('$').to_string();
+        if new_name.is_empty()
+            || !new_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            || new_name.chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
+            return Err(tower_lsp::jsonrpc::Error::invalid_params("無效的識別字"));
+        }
+        let Some(src) = self.doc_text(&uri) else {
+            return Ok(None);
+        };
+        let offset = analyze::byte_offset(&src, pos.line, pos.character);
+        let Some((start, end)) = analyze::word_range_at(&src, offset) else {
+            return Ok(None);
+        };
+        let word = &src[start..end];
+        // 區域變數（$ 開頭）只改本檔，其餘全專案文字比對（與 references 同語意）
+        let is_variable = start > 0 && src.as_bytes()[start - 1] == b'$';
+        let current_path = uri.to_file_path().ok();
+
+        let overlays: std::collections::HashMap<PathBuf, String> = self
+            .docs
+            .iter()
+            .filter_map(|e| Some((e.key().to_file_path().ok()?, e.value().clone())))
+            .collect();
+        let mut changes: std::collections::HashMap<Url, Vec<TextEdit>> = Default::default();
+        for (path, line, col) in self.index.find_references(word, &overlays, 2000) {
+            if is_variable && Some(&path) != current_path.as_ref() {
+                continue;
+            }
+            let Ok(file_uri) = Url::from_file_path(&path) else {
+                continue;
+            };
+            changes.entry(file_uri).or_default().push(TextEdit {
+                range: Range::new(
+                    Position::new(line, col),
+                    Position::new(line, col + word.len() as u32),
+                ),
+                new_text: new_name.clone(),
+            });
+        }
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(WorkspaceEdit {
+            changes: Some(changes),
+            ..Default::default()
+        }))
     }
 
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {

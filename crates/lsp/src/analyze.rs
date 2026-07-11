@@ -434,6 +434,68 @@ fn node_text(node: Node, src: &[u8]) -> String {
     node.utf8_text(src).unwrap_or_default().to_string()
 }
 
+/// byte offset → LSP Position（UTF-16 code units）。
+pub fn position_of(src: &str, offset: usize) -> (u32, u32) {
+    let offset = offset.min(src.len());
+    let line = src[..offset].matches('\n').count() as u32;
+    let line_start = src[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let character = src[line_start..offset].encode_utf16().count() as u32;
+    (line, character)
+}
+
+/// 游標下識別字的 byte 範圍（供 rename 用）。
+pub fn word_range_at(src: &str, offset: usize) -> Option<(usize, usize)> {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut pos = offset.min(len);
+    if pos >= len || !is_word_byte(bytes[pos]) {
+        if pos == 0 || !is_word_byte(bytes[pos - 1]) {
+            return None;
+        }
+        pos -= 1;
+    }
+    let mut start = pos;
+    while start > 0 && is_word_byte(bytes[start - 1]) {
+        start -= 1;
+    }
+    let mut end = pos + 1;
+    while end < len && is_word_byte(bytes[end]) {
+        end += 1;
+    }
+    Some((start, end))
+}
+
+/// 算出插入 `use FQN;` 的位置與文字：優先接在最後一條 use 之後，
+/// 其次 namespace 宣告後，再退到 `<?php` 後。
+pub fn use_insert_edit(src: &str, fqn: &str) -> (u32, String) {
+    let mut ns_line: Option<u32> = None;
+    let mut last_use: Option<u32> = None;
+    for (i, line) in src.lines().enumerate() {
+        let t = line.trim_start();
+        if t.starts_with("namespace ") {
+            ns_line = Some(i as u32);
+        } else if t.starts_with("use ") {
+            last_use = Some(i as u32);
+        } else if t.starts_with("class ")
+            || t.starts_with("abstract ")
+            || t.starts_with("final ")
+            || t.starts_with("interface ")
+            || t.starts_with("trait ")
+            || t.starts_with("enum ")
+            || t.starts_with("function ")
+        {
+            break;
+        }
+    }
+    if let Some(line) = last_use {
+        (line + 1, format!("use {fqn};\n"))
+    } else if let Some(line) = ns_line {
+        (line + 1, format!("\nuse {fqn};\n"))
+    } else {
+        (1, format!("\nuse {fqn};\n"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,6 +600,40 @@ class UserController
         let w = word_at(src, src.rfind("User").unwrap()).unwrap();
         assert_eq!(w.access, Access::Bare);
         assert_eq!(w.qualified, "Models\\User");
+    }
+
+    #[test]
+    fn computes_use_insert_edit() {
+        // 已有 use → 接在最後一條之後
+        let (line, text) = use_insert_edit(DOC, "App\\Contracts\\Repository");
+        let last_use_line = DOC
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| l.trim_start().starts_with("use "))
+            .map(|(i, _)| i as u32)
+            .last()
+            .unwrap();
+        assert_eq!(line, last_use_line + 1);
+        assert_eq!(text, "use App\\Contracts\\Repository;\n");
+
+        // 只有 namespace → 其後插入
+        let src = "<?php\n\nnamespace X;\n\nclass A {}\n";
+        let (line, text) = use_insert_edit(src, "Y\\Z");
+        assert_eq!(line, 3);
+        assert!(text.starts_with('\n'));
+
+        // 純腳本 → <?php 後
+        let (line, _) = use_insert_edit("<?php\necho 1;\n", "Y\\Z");
+        assert_eq!(line, 1);
+    }
+
+    #[test]
+    fn word_range_and_position_roundtrip() {
+        let offset = DOC.find("save").unwrap();
+        let (start, end) = word_range_at(DOC, offset + 2).unwrap();
+        assert_eq!(&DOC[start..end], "save");
+        let (line, ch) = position_of(DOC, start);
+        assert_eq!(byte_offset(DOC, line, ch), start);
     }
 
     #[test]

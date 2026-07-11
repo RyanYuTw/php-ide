@@ -16,6 +16,19 @@ export interface OpenTarget {
   character: number;
 }
 
+export interface LspRange {
+  start: { line: number; character: number };
+  end: { line: number; character: number };
+}
+
+export interface LspTextEdit {
+  range: LspRange;
+  newText: string;
+}
+
+/** uri → edits，LSP WorkspaceEdit.changes */
+export type WorkspaceChanges = Record<string, LspTextEdit[]>;
+
 // LSP CompletionItemKind → CodeMirror completion type
 const KIND_MAP: Record<number, string> = {
   2: "method", 3: "function", 4: "class", 5: "property", 6: "variable",
@@ -37,6 +50,7 @@ export function lspExtensions(
   lsp: LspClient,
   path: string,
   openLocation: (target: OpenTarget) => void,
+  applyWorkspaceEdit: (changes: WorkspaceChanges) => Promise<void>,
 ): Extension {
   const uri = pathToUri(path);
 
@@ -53,12 +67,27 @@ export function lspExtensions(
 
     // from：LSP 回的是整個 prefix 的補全，取目前 word 起點
     const word = ctx.matchBefore(/[\w$]*/);
-    const options: Completion[] = list.map((item) => ({
-      label: item.label,
-      type: KIND_MAP[item.kind] ?? "text",
-      detail: item.detail,
-      apply: item.insertText ?? item.label,
-    }));
+    const options: Completion[] = list.map((item) => {
+      const text: string = item.insertText ?? item.label;
+      const extra: LspTextEdit[] = item.additionalTextEdits ?? [];
+      return {
+        label: item.label,
+        type: KIND_MAP[item.kind] ?? "text",
+        detail: item.detail,
+        // 附加編輯（如自動 use 導入）與主編輯同一筆 transaction 套用
+        apply: (view: EditorView, _c: Completion, from: number, to: number) => {
+          const changes = [
+            { from, to, insert: text },
+            ...extra.map((e) => ({
+              from: cmOffset(view.state.doc, e.range.start),
+              to: cmOffset(view.state.doc, e.range.end),
+              insert: e.newText,
+            })),
+          ];
+          view.dispatch({ changes });
+        },
+      };
+    });
     return { from: word ? word.from : ctx.pos, options, validFor: /^[\w$]*$/ };
   };
 
@@ -95,12 +124,33 @@ export function lspExtensions(
     return true;
   };
 
+  const rename = async (view: EditorView): Promise<void> => {
+    const head = view.state.selection.main.head;
+    const position = lspPos(view.state.doc, head);
+    const prep = await lsp.request<LspRange | null>("textDocument/prepareRename", {
+      textDocument: { uri },
+      position,
+    });
+    if (!prep?.start) return;
+    const from = cmOffset(view.state.doc, prep.start);
+    const to = cmOffset(view.state.doc, prep.end);
+    const current = view.state.doc.sliceString(from, to);
+    const newName = await promptAt(view, head, current);
+    if (!newName || newName === current) return;
+    const edit = await lsp.request<{ changes?: WorkspaceChanges } | null>(
+      "textDocument/rename",
+      { textDocument: { uri }, position, newName },
+    );
+    if (edit?.changes) await applyWorkspaceEdit(edit.changes);
+  };
+
   return [
     autocompletion({ override: [completionSource], activateOnTyping: true }),
     hover,
     keymap.of([
       { key: "F12", run: (view) => (void gotoDefinition(view, view.state.selection.main.head), true) },
       { key: "Mod-b", run: (view) => (void gotoDefinition(view, view.state.selection.main.head), true) },
+      { key: "F2", run: (view) => (void rename(view), true) },
     ]),
     EditorView.domEventHandlers({
       mousedown(event, view) {
@@ -115,6 +165,37 @@ export function lspExtensions(
       if (update.docChanged) lsp.didChange(path, update.state.doc.toString());
     }),
   ];
+}
+
+/** 游標處浮動輸入框（webview 內 window.prompt 不可用）。 */
+function promptAt(view: EditorView, pos: number, initial: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const coords = view.coordsAtPos(pos);
+    const input = document.createElement("input");
+    input.className = "rename-input";
+    input.value = initial;
+    if (coords) {
+      input.style.left = `${coords.left}px`;
+      input.style.top = `${coords.bottom + 4}px`;
+    }
+    let done = false;
+    const finish = (value: string | null) => {
+      if (done) return;
+      done = true;
+      input.remove();
+      view.focus();
+      resolve(value);
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") finish(input.value.trim() || null);
+      else if (e.key === "Escape") finish(null);
+      e.stopPropagation();
+    });
+    input.addEventListener("blur", () => finish(null));
+    document.body.appendChild(input);
+    input.focus();
+    input.select();
+  });
 }
 
 export { cmOffset };

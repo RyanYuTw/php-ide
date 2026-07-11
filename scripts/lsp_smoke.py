@@ -32,6 +32,7 @@ class UserController
         User::findById($id);
         Status::Active;
         str_slugify('Hello');
+        $repo = new Reposit
     }
 
     private function render(): void {}
@@ -169,6 +170,35 @@ def main():
     ref_files = {l["uri"].split("/")[-1] for l in (refs or [])}
     check("references getName 涵蓋定義與 overlay 使用處",
           {"User.php", "Playground.php"} <= ref_files, str(ref_files))
+
+    # 4g. 類別名補全 → 自動 use 導入（Repository 不在 use 清單）
+    items = lsp.send("textDocument/completion",
+                     {**doc, "position": pos(PLAYGROUND, "new Reposit", 11)})
+    repo = next((i for i in (items or []) if i["label"] == "Repository"), None)
+    edits = (repo or {}).get("additionalTextEdits") or []
+    expected_line = PLAYGROUND[:PLAYGROUND.index("use App\\Enums\\Status;")].count("\n") + 1
+    check("completion Reposit 附 use 導入編輯",
+          any(e["newText"] == "use App\\Contracts\\Repository;\n"
+              and e["range"]["start"]["line"] == expected_line for e in edits),
+          str(repo))
+
+    # 4h. rename：getName 全專案（定義檔 + overlay 使用處）
+    prep = lsp.send("textDocument/prepareRename",
+                    {**doc, "position": pos(PLAYGROUND, "getName", 3)})
+    check("prepareRename getName 回傳範圍", bool(prep and prep.get("start")), str(prep))
+    edit = lsp.send("textDocument/rename",
+                    {**doc, "position": pos(PLAYGROUND, "getName", 3),
+                     "newName": "getFullName"})
+    changed = {u.split("/")[-1] for u in (edit or {}).get("changes", {})}
+    check("rename getName 涵蓋 User.php 與 Playground.php",
+          {"User.php", "Playground.php"} <= changed, str(changed))
+
+    # 4i. rename 區域變數 $u：只動本檔
+    edit = lsp.send("textDocument/rename",
+                    {**doc, "position": pos(PLAYGROUND, "$u = new", 1),
+                     "newName": "model"})
+    changed = {u.split("/")[-1] for u in (edit or {}).get("changes", {})}
+    check("rename $u 僅限本檔", changed == {"Playground.php"}, str(changed))
 
     # 5. hover：Status::Active（enum case）
     hover = lsp.send("textDocument/hover",
