@@ -60,14 +60,17 @@ pub fn claude_start(
     app: AppHandle,
     state: State<'_, SidecarState>,
     cwd: String,
+    resume: Option<String>,
 ) -> Result<(), String> {
     if let Some(mut old) = state.child.lock().unwrap().take() {
         let _ = old.kill();
     }
     let mut cmd = Command::new(node_binary()?);
-    cmd.arg(sidecar_script()?)
-        .arg(&cwd)
-        .current_dir(&cwd)
+    cmd.arg(sidecar_script()?).arg(&cwd);
+    if let Some(session) = resume.filter(|s| !s.is_empty()) {
+        cmd.arg(session);
+    }
+    cmd.current_dir(&cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

@@ -8,9 +8,10 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 
 const cwd = process.argv[2];
 if (!cwd) {
-  process.stderr.write("用法：node claude.mjs <專案路徑>\n");
+  process.stderr.write("用法：node claude.mjs <專案路徑> [resume-session-id]\n");
   process.exit(2);
 }
+const resume = process.argv[3] || undefined;
 
 const out = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
 
@@ -63,6 +64,7 @@ const q = query({
     systemPrompt: { type: "preset", preset: "claude_code" },
     // 只載專案層設定；不拖使用者全域的 plugin/MCP 生態進 IDE
     settingSources: ["project"],
+    ...(resume ? { resume } : {}),
     ...(process.env.CLAUDE_MODEL ? { model: process.env.CLAUDE_MODEL } : {}),
     permissionMode: "default",
     includePartialMessages: true,

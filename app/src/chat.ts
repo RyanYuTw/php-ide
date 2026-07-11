@@ -17,6 +17,7 @@ interface SdkMessage {
   type: string;
   subtype?: string;
   model?: string;
+  session_id?: string;
   mcp_servers?: { name: string; status: string }[];
   message?: { content: ContentBlock[] };
   event?: {
@@ -46,11 +47,19 @@ export class ChatPanel {
   private streamingText: HTMLElement | null = null;
   private permCards = new Map<string, HTMLElement>();
   private started = false;
+  private cwd = "";
+  private resuming = false;
+  private gotInit = false;
 
   constructor() {
     document.getElementById("chat-toggle")!.addEventListener("click", () => {
       document.body.classList.toggle("chat");
       if (document.body.classList.contains("chat")) this.input.focus();
+    });
+    document.getElementById("chat-new")!.addEventListener("click", () => {
+      if (!this.cwd) return;
+      localStorage.removeItem(this.sessionKey());
+      void this.launch(null);
     });
     this.input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
@@ -63,8 +72,9 @@ export class ChatPanel {
     });
   }
 
-  /** 開資料夾後啟動 sidecar；事件監聽只掛一次。 */
+  /** 開資料夾後啟動 sidecar；事件監聽只掛一次。有上次 session 就接續。 */
   async start(cwd: string): Promise<void> {
+    this.cwd = cwd;
     if (!this.started) {
       this.started = true;
       await listen<string>("claude-message", (e) => this.onLine(e.payload));
@@ -73,9 +83,21 @@ export class ChatPanel {
         this.setBusy(false);
       });
     }
+    await this.launch(localStorage.getItem(this.sessionKey()));
+  }
+
+  private async launch(resume: string | null): Promise<void> {
     this.log.replaceChildren();
+    this.streamingText = null;
+    this.gotInit = false;
+    this.resuming = !!resume;
     this.modelEl.textContent = "啟動中…";
-    await invoke("claude_start", { cwd });
+    if (resume) this.add("chat-result").textContent = "已接續上次對話（歷史不重播，脈絡仍在）";
+    await invoke("claude_start", { cwd: this.cwd, resume });
+  }
+
+  private sessionKey(): string {
+    return `claude-session:${this.cwd}`;
   }
 
   private submit(): void {
@@ -106,6 +128,13 @@ export class ChatPanel {
     else if (env.type === "permission-request") this.onPermissionRequest(env);
     else if (env.type === "permission-cancel" && env.id) this.settlePerm(env.id, "已取消");
     else if (env.type === "fatal") {
+      // 接續失敗（session 過期等）就退回新對話，不留壞掉的 resume id
+      if (this.resuming && !this.gotInit) {
+        localStorage.removeItem(this.sessionKey());
+        this.addError("接續上次對話失敗，改開新對話");
+        void this.launch(null);
+        return;
+      }
       this.addError(env.error ?? "sidecar 錯誤");
       this.setBusy(false);
     }
@@ -113,6 +142,8 @@ export class ChatPanel {
 
   private onSdk(m: SdkMessage): void {
     if (m.type === "system" && m.subtype === "init") {
+      this.gotInit = true;
+      if (m.session_id) localStorage.setItem(this.sessionKey(), m.session_id);
       const phpls = m.mcp_servers?.find((s) => s.name === "phpls");
       this.modelEl.textContent = `${m.model ?? ""}${phpls ? " · MCP: phpls" : ""}`;
     } else if (m.type === "stream_event") {
