@@ -6,6 +6,7 @@ import { DbgpClient } from "./dbgp";
 import { DebugPanel } from "./debugpanel";
 import { Editor } from "./editor";
 import { FileTree } from "./filetree";
+import { GitPanel } from "./git";
 import { LspClient } from "./lsp/client";
 import { QuickOpen } from "./quickopen";
 import { TextSearch } from "./search";
@@ -21,6 +22,7 @@ new DebugPanel(dbg, editor);
 const chat = new ChatPanel();
 const quickOpen = new QuickOpen(editor, lsp);
 const textSearch = new TextSearch(editor);
+const gitPanel = new GitPanel(editor);
 const statusLsp = document.getElementById("status-lsp")!;
 
 // Xdebug 連入不需先開資料夾，app 啟動即監聽
@@ -30,6 +32,7 @@ async function openFolder(root: string): Promise<void> {
   await tree.load(root);
   quickOpen.setRoot(root);
   textSearch.setRoot(root);
+  void gitPanel.start(root).catch(() => {});
   void terminal.start(root).catch((e) => console.error("PTY 啟動失敗", e));
   void chat.start(root).catch((e) => console.error("Claude sidecar 啟動失敗", e));
   statusLsp.textContent = "LSP：索引中…";

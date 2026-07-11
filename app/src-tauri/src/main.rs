@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod debug;
+mod git;
 mod lsp;
 mod pty;
 mod sidecar;
@@ -165,6 +166,10 @@ fn main() {
             pty::pty_resize,
             debug::dbg_listen,
             debug::dbg_send,
+            git::git_branch,
+            git::git_status,
+            git::git_diff_file,
+            git::git_commit,
             sidecar::claude_start,
             sidecar::claude_send,
         ])

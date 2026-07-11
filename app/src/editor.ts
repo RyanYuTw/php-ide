@@ -80,6 +80,62 @@ function breakpointGutter(path: string) {
   ];
 }
 
+// ── Git gutter 變更標記 ─────────────────────────────
+export interface DiffHunk {
+  kind: string; // added | modified | deleted
+  start: number; // 0-based
+  count: number;
+}
+
+const gitDiffEffect = StateEffect.define<DiffHunk[]>();
+
+class GitMarker extends GutterMarker {
+  constructor(private cls: string) {
+    super();
+  }
+  toDOM() {
+    const el = document.createElement("span");
+    el.className = `cm-git-mark ${this.cls}`;
+    return el;
+  }
+}
+const GIT_MARKERS: Record<string, GitMarker> = {
+  added: new GitMarker("git-added"),
+  modified: new GitMarker("git-modified"),
+  deleted: new GitMarker("git-deleted"),
+};
+
+const gitDiffField = StateField.define<RangeSet<GutterMarker>>({
+  create: () => RangeSet.empty,
+  update(set, tr) {
+    set = set.map(tr.changes);
+    for (const e of tr.effects) {
+      if (!e.is(gitDiffEffect)) continue;
+      const doc = tr.state.doc;
+      const ranges = [];
+      for (const hunk of e.value) {
+        const lines = hunk.kind === "deleted" ? 1 : hunk.count;
+        for (let i = 0; i < lines; i++) {
+          const n = hunk.start + i + 1; // 1-based
+          if (n < 1 || n > doc.lines) continue;
+          ranges.push(GIT_MARKERS[hunk.kind]!.range(doc.line(n).from));
+        }
+      }
+      ranges.sort((a, b) => a.from - b.from);
+      set = RangeSet.of(ranges);
+    }
+    return set;
+  },
+});
+
+const gitGutter = [
+  gitDiffField,
+  gutter({
+    class: "cm-git-gutter",
+    markers: (v) => v.state.field(gitDiffField),
+  }),
+];
+
 // ── 執行中行高亮 ────────────────────────────────────
 const debugLineEffect = StateEffect.define<number | null>(); // 行首 pos 或 null 清除
 const debugLineDeco = Decoration.line({ class: "cm-debug-line" });
@@ -114,6 +170,7 @@ export class Editor {
       tab = this.createTab(path, text);
       this.tabs.set(path, tab);
       if (this.lsp.ready && path.endsWith(".php")) this.lsp.didOpen(path, text);
+      void this.refreshGitDiff(tab);
     }
     this.activate(tab);
     if (target) {
@@ -132,6 +189,26 @@ export class Editor {
     await invoke("write_file", { path: tab.path, content: tab.view.state.doc.toString() });
     tab.dirty = false;
     this.renderTabLabel(tab);
+    void this.refreshGitDiff(tab);
+    this.onSaved?.(tab.path);
+  }
+
+  /** 存檔後回呼（Git 面板刷新狀態用）。 */
+  onSaved: ((path: string) => void) | null = null;
+
+  /** 單檔 git 行級變更 → gutter 標記；非 git repo 等錯誤靜默略過。 */
+  private async refreshGitDiff(tab: Tab): Promise<void> {
+    try {
+      const hunks = await invoke<DiffHunk[]>("git_diff_file", { path: tab.path });
+      tab.view.dispatch({ effects: gitDiffEffect.of(hunks) });
+    } catch {
+      /* 不在 git repo 或 git 不存在 */
+    }
+  }
+
+  /** commit 後全部分頁重抓變更標記。 */
+  refreshAllGitDiffs(): void {
+    for (const tab of this.tabs.values()) void this.refreshGitDiff(tab);
   }
 
   private debugLineTab: Tab | null = null;
@@ -188,6 +265,7 @@ export class Editor {
 
     const extensions = [
       lineNumbers(),
+      ...gitGutter,
       highlightActiveLine(),
       history(),
       bracketMatching(),
