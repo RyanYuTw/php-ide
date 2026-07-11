@@ -97,6 +97,10 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     wake?.();
   } else if (msg.type === "interrupt") {
     q.interrupt().catch(() => {});
+  } else if (msg.type === "set-model") {
+    q.setModel(msg.model || undefined).catch((e) => out({ type: "error", error: String(e) }));
+  } else if (msg.type === "set-permission-mode") {
+    q.setPermissionMode(msg.mode).catch((e) => out({ type: "error", error: String(e) }));
   } else if (msg.type === "permission") {
     const pending = pendingPermissions.get(msg.id);
     if (pending) {

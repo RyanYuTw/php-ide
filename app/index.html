@@ -38,6 +38,21 @@
       </aside>
       <aside id="chat-panel">
         <div id="chat-header"><span>Claude</span><span id="chat-model"></span><button id="chat-new" title="開新對話">新對話</button></div>
+        <div id="chat-options">
+          <select id="chat-model-select" title="模型">
+            <option value="">預設模型</option>
+            <option value="claude-fable-5">Fable 5</option>
+            <option value="claude-opus-4-8">Opus 4.8</option>
+            <option value="claude-sonnet-5">Sonnet 5</option>
+            <option value="claude-haiku-4-5">Haiku 4.5</option>
+          </select>
+          <select id="chat-perm-select" title="權限模式">
+            <option value="default">逐項詢問</option>
+            <option value="acceptEdits">自動接受編輯</option>
+            <option value="plan">規劃模式</option>
+            <option value="bypassPermissions">全自動</option>
+          </select>
+        </div>
         <div id="chat-log"></div>
         <div id="chat-inputbar">
           <textarea id="chat-input" rows="3" placeholder="問 Claude…（Enter 送出，Shift+Enter 換行）"></textarea>

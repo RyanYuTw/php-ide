@@ -61,6 +61,12 @@ export class ChatPanel {
       localStorage.removeItem(this.sessionKey());
       void this.launch(null);
     });
+    this.bindOption("chat-model-select", "claude-model", (v) =>
+      this.send({ type: "set-model", model: v })
+    );
+    this.bindOption("chat-perm-select", "claude-perm", (v) =>
+      this.send({ type: "set-permission-mode", mode: v })
+    );
     this.input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
@@ -100,6 +106,25 @@ export class ChatPanel {
     return `claude-session:${this.cwd}`;
   }
 
+  /** 下拉選項：還原上次選擇、變更時送 sidecar 並記住。 */
+  private bindOption(elId: string, storeKey: string, apply: (v: string) => Promise<void>): void {
+    const el = document.getElementById(elId) as HTMLSelectElement;
+    const saved = localStorage.getItem(storeKey);
+    if (saved !== null) el.value = saved;
+    el.addEventListener("change", () => {
+      localStorage.setItem(storeKey, el.value);
+      void apply(el.value);
+    });
+  }
+
+  /** sidecar 每次啟動都是新行程，把記住的選項重新套上。 */
+  private applySavedOptions(): void {
+    const model = localStorage.getItem("claude-model");
+    if (model) void this.send({ type: "set-model", model });
+    const perm = localStorage.getItem("claude-perm");
+    if (perm && perm !== "default") void this.send({ type: "set-permission-mode", mode: perm });
+  }
+
   private submit(): void {
     const text = this.input.value.trim();
     if (!text || !this.started) return;
@@ -127,6 +152,7 @@ export class ChatPanel {
     if (env.type === "sdk" && env.message) this.onSdk(env.message);
     else if (env.type === "permission-request") this.onPermissionRequest(env);
     else if (env.type === "permission-cancel" && env.id) this.settlePerm(env.id, "已取消");
+    else if (env.type === "error") this.addError(env.error ?? "sidecar 錯誤");
     else if (env.type === "fatal") {
       // 接續失敗（session 過期等）就退回新對話，不留壞掉的 resume id
       if (this.resuming && !this.gotInit) {
@@ -146,6 +172,7 @@ export class ChatPanel {
       if (m.session_id) localStorage.setItem(this.sessionKey(), m.session_id);
       const phpls = m.mcp_servers?.find((s) => s.name === "phpls");
       this.modelEl.textContent = `${m.model ?? ""}${phpls ? " · MCP: phpls" : ""}`;
+      this.applySavedOptions();
     } else if (m.type === "stream_event") {
       const ev = m.event;
       if (ev?.type === "content_block_delta" && ev.delta?.type === "text_delta" && ev.delta.text) {

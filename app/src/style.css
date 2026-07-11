@@ -245,6 +245,23 @@ body.chat #chat-panel { display: flex; }
   font-size: 11px;
 }
 #chat-new:hover { background: var(--accent); }
+#chat-options {
+  display: flex;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+}
+#chat-options select {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 4px;
+  font-size: 11px;
+  outline: none;
+}
 #chat-log {
   flex: 1;
   overflow-y: auto;
