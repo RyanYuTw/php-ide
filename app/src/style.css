@@ -427,6 +427,28 @@ body.chat #chat-panel { display: flex; }
   font-size: 12px;
 }
 .qo-item.active .qo-detail { color: rgba(255, 255, 255, 0.75); }
+.qo-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+  font-size: 12px;
+}
+.qo-empty { padding: 10px 12px; color: var(--fg-dim); }
+
+/* 全文搜尋 overlay 共用 qo 樣式 */
+#textsearch {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: none;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 12vh;
+  background: rgba(0, 0, 0, 0.35);
+}
+#textsearch.show { display: flex; }
+#textsearch .qo-item { justify-content: flex-start; }
+#textsearch .qo-detail { flex: none; max-width: 45%; }
 
 .rename-input {
   position: fixed;

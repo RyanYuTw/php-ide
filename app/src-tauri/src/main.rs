@@ -50,6 +50,58 @@ fn list_files(root: String) -> Result<Vec<String>, String> {
     Ok(files)
 }
 
+#[derive(Serialize, Debug)]
+struct SearchHit {
+    path: String, // 專案相對路徑
+    line: u32,    // 0-based
+    column: u32,  // 0-based
+    text: String,
+}
+
+/// 全域文字搜尋：大小寫不敏感子字串，遵循 .gitignore，跳過二進位與大檔。
+#[tauri::command]
+fn search_text(root: String, query: String) -> Result<Vec<SearchHit>, String> {
+    let needle = query.to_lowercase();
+    if needle.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut hits = Vec::new();
+    'walk: for entry in ignore::WalkBuilder::new(&root).build() {
+        let Ok(e) = entry else { continue };
+        if !e.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        if e.metadata().map(|m| m.len() > 1_000_000).unwrap_or(true) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(e.path()) else { continue };
+        if bytes.contains(&0) {
+            continue; // 二進位
+        }
+        let content = String::from_utf8_lossy(&bytes);
+        let rel = match e.path().strip_prefix(&root) {
+            Ok(p) => p.to_string_lossy().into_owned(),
+            Err(_) => continue,
+        };
+        for (i, line) in content.lines().enumerate() {
+            let lower = line.to_lowercase();
+            if let Some(byte_col) = lower.find(&needle) {
+                let column = lower[..byte_col].chars().count() as u32;
+                hits.push(SearchHit {
+                    path: rel.clone(),
+                    line: i as u32,
+                    column,
+                    text: line.trim().chars().take(200).collect(),
+                });
+                if hits.len() >= 500 {
+                    break 'walk;
+                }
+            }
+        }
+    }
+    Ok(hits)
+}
+
 #[tauri::command]
 fn read_file(path: String) -> Result<String, String> {
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
@@ -76,6 +128,21 @@ mod tests {
         assert!(files.contains(&"a.php".to_string()), "{files:?}");
         assert!(!files.iter().any(|f| f.starts_with("vendor")), "{files:?}");
     }
+
+    #[test]
+    fn search_text_finds_case_insensitive() {
+        let dir = std::env::temp_dir().join(format!("st-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.php"), "<?php\nfunction getName() {}\n").unwrap();
+        std::fs::write(dir.join("b.bin"), [0u8, 1, 2]).unwrap();
+        let hits = super::search_text(dir.to_string_lossy().into_owned(), "GETNAME".into()).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].path, "a.php");
+        assert_eq!(hits[0].line, 1);
+        assert_eq!(hits[0].column, 9);
+        assert!(hits[0].text.contains("getName"));
+    }
 }
 
 fn main() {
@@ -88,6 +155,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             list_dir,
             list_files,
+            search_text,
             read_file,
             write_file,
             lsp::lsp_start,
