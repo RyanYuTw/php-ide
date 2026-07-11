@@ -3,6 +3,8 @@
 // 訊息時以其文字內容覆蓋串流中的區塊，避免 SDK 重複輸出。
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import DOMPurify from "dompurify";
+import { marked } from "marked";
 
 interface ContentBlock {
   type: string;
@@ -126,9 +128,10 @@ export class ChatPanel {
         .map((b) => b.text)
         .join("\n");
       if (text) {
-        // 以最終內容覆蓋串流暫存，處理 SDK 的重複輸出
+        // 以最終內容覆蓋串流暫存，處理 SDK 的重複輸出；此時才換成 Markdown 渲染
         const el = this.streamingText ?? this.add("chat-msg assistant");
-        el.textContent = text;
+        el.replaceChildren(renderMarkdown(text));
+        el.classList.add("md");
       }
       this.streamingText = null;
       for (const b of m.message.content) {
@@ -207,6 +210,12 @@ export class ChatPanel {
   private scrollDown(): void {
     this.log.scrollTop = this.log.scrollHeight;
   }
+}
+
+/** Markdown → 消毒過的 DocumentFragment（不經 innerHTML）。 */
+function renderMarkdown(text: string): DocumentFragment {
+  const html = marked.parse(text, { async: false, gfm: true, breaks: true });
+  return DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true });
 }
 
 function summarize(input: unknown): string {

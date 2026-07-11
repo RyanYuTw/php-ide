@@ -22,7 +22,9 @@
     "@tauri-apps/plugin-dialog": "^2",
     "@xterm/addon-fit": "^0.10",
     "@xterm/xterm": "^5",
-    "codemirror": "^6"
+    "codemirror": "^6",
+    "dompurify": "^3.4.11",
+    "marked": "^18.0.6"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
