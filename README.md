@@ -9,6 +9,7 @@
 - **階段三：編輯器殼**（✅ 完成）— Tauri 2 + CodeMirror 6 三面板：檔案樹（懶載入）、編輯器（PHP 語法高亮、分頁、Cmd+S 存檔）、終端機（xterm.js + portable-pty）。LSP 走 Tauri command/event 橋接 phpls-lsp stdio：補全、hover、跳轉定義（Cmd+Click / F12 / Cmd+B）、didChange overlay 同步
 - **階段四：日常剛需**（✅ 完成）— 自動 `use` 導入（類別補全附 additionalTextEdits，接在最後一條 use 之後）、rename（F2；區域變數限本檔，其餘全專案 word-boundary，開啟分頁走 CM dispatch、未開啟直接改磁碟）、LSP 內建檔案 watcher（磁碟變動 50ms 增量重建索引）、Xdebug 除錯（直接對接 DBGp 而非繞 DAP：app 啟動即監聽 9003，斷點 gutter、step 工具列、call stack、變數檢視、執行行高亮；無 Xdebug 環境可用 `scripts/dbgp_mock.py` 模擬）
 - **階段五：Claude Code 整合**（✅ 完成）— 索引以 `phpls mcp` 曝露為 MCP stdio server（search_symbols / find_definition / find_references / class_info，含 watcher 即時更新）；Node sidecar 跑 `@anthropic-ai/claude-agent-sdk`（Tauri 無 Node runtime，故以子行程承載，stdin/stdout JSON lines）；聊天面板：串流回覆、工具呼叫顯示、權限審批（canUseTool 轉發 UI）、中斷。架構模式取自 [Claudian](https://github.com/YishenTu/claudian)（MIT，persistent query、串流去重、審批流），但因 UI 與宿主環境完全不同，實作為精簡自寫版而非整層 fork
+- **後續強化**（✅ 完成）— 聊天面板 Markdown 渲染（marked + DOMPurify）、session resume（重開 app 接續上次對話）、模型與權限模式切換、production 打包（.app + .dmg，見下方「開發」）、快速導航（Cmd+P 模糊開檔、Cmd+Shift+O 全域符號）、全域文字搜尋（Cmd+Shift+F）、Git 整合（gutter 變更標記、狀態列分支、點擊 commit）
 
 ## 架構
 
