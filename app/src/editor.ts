@@ -2,6 +2,7 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { php } from "@codemirror/lang-php";
 import { bracketMatching, indentUnit } from "@codemirror/language";
+import { type Diagnostic, lintGutter, setDiagnostics } from "@codemirror/lint";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { EditorState, RangeSet, StateEffect, StateField } from "@codemirror/state";
 import {
@@ -23,9 +24,15 @@ import { LspClient, uriToPath } from "./lsp/client";
 import {
   lspExtensions,
   cmOffset,
+  type LspRange,
   type OpenTarget,
   type WorkspaceChanges,
 } from "./lsp/cm";
+
+interface PublishDiagnosticsParams {
+  uri: string;
+  diagnostics: { range: LspRange; severity?: number; message: string }[];
+}
 
 interface Tab {
   path: string;
@@ -161,6 +168,23 @@ export class Editor {
 
   constructor(private lsp: LspClient) {
     this.showPlaceholder();
+    lsp.onNotification("textDocument/publishDiagnostics", (params) =>
+      this.onDiagnostics(params as PublishDiagnosticsParams)
+    );
+  }
+
+  /** LSP 診斷 → CodeMirror setDiagnostics（僅已開分頁）。 */
+  private onDiagnostics(params: PublishDiagnosticsParams): void {
+    const tab = this.tabs.get(uriToPath(params.uri));
+    if (!tab) return;
+    const doc = tab.view.state.doc;
+    const diags: Diagnostic[] = params.diagnostics.map((d) => ({
+      from: cmOffset(doc, d.range.start),
+      to: Math.max(cmOffset(doc, d.range.end), cmOffset(doc, d.range.start) + 1),
+      severity: d.severity === 1 ? "error" : "warning",
+      message: d.message,
+    }));
+    tab.view.dispatch(setDiagnostics(tab.view.state, diags));
   }
 
   async open(path: string, target?: OpenTarget): Promise<void> {
@@ -294,7 +318,7 @@ export class Editor {
       }),
     ];
     if (path.endsWith(".php")) {
-      extensions.push(breakpointGutter(path), debugLineField);
+      extensions.push(breakpointGutter(path), debugLineField, lintGutter());
       extensions.push(php());
       extensions.push(
         lspExtensions(

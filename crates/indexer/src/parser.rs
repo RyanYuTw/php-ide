@@ -59,6 +59,80 @@ pub fn parse_symbols(src: &str) -> Vec<Symbol> {
     parse_file(src).symbols
 }
 
+/// 語法錯誤位置（byte 範圍 + 訊息），供 LSP 診斷用。
+#[derive(Debug, PartialEq)]
+pub struct SyntaxError {
+    pub start: usize,
+    pub end: usize,
+    pub message: String,
+}
+
+pub fn syntax_errors(src: &str) -> Vec<SyntaxError> {
+    PARSER.with(|cell| {
+        let mut parser = cell.borrow_mut();
+        let Some(tree) = parser.parse(src, None) else {
+            return Vec::new();
+        };
+        let mut errors = Vec::new();
+        collect_errors(tree.root_node(), &mut errors);
+        errors
+    })
+}
+
+#[cfg(test)]
+mod syntax_error_tests {
+    use super::*;
+
+    #[test]
+    fn clean_file_has_no_errors() {
+        assert!(syntax_errors("<?php\nfunction f() { return 1; }\n").is_empty());
+    }
+
+    #[test]
+    fn broken_file_reports_error_range() {
+        let src = "<?php\nfunction f( {\n";
+        let errors = syntax_errors(src);
+        assert!(!errors.is_empty(), "{errors:?}");
+        let e = &errors[0];
+        assert!(e.start < e.end && e.end <= src.len(), "{e:?}");
+    }
+
+    #[test]
+    fn missing_semicolon_reports_missing_node() {
+        let errors = syntax_errors("<?php\n$a = 1\n$b = 2;\n");
+        assert!(!errors.is_empty(), "{errors:?}");
+    }
+}
+
+fn collect_errors(node: Node, out: &mut Vec<SyntaxError>) {
+    if out.len() >= 100 {
+        return; // 壞掉的大檔別刷爆
+    }
+    if node.is_error() {
+        out.push(SyntaxError {
+            start: node.start_byte(),
+            end: node.end_byte().max(node.start_byte() + 1),
+            message: "語法錯誤".into(),
+        });
+        return; // ERROR 內部不再深入，避免重複回報
+    }
+    if node.is_missing() {
+        out.push(SyntaxError {
+            start: node.start_byte(),
+            end: node.end_byte().max(node.start_byte() + 1),
+            message: format!("缺少 {}", node.kind()),
+        });
+        return;
+    }
+    if !node.has_error() {
+        return; // 子樹沒錯誤就不用走
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        collect_errors(child, out);
+    }
+}
+
 fn collect(node: Node, src: &[u8], ctx: &mut Ctx, container: Option<&str>, out: &mut FileData) {
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {

@@ -214,7 +214,8 @@ export class FileTree {
       if (e.key === "Enter") {
         const name = input.value.trim();
         finish();
-        if (name && !name.includes("/")) {
+        // 只收單層名稱：擋路徑分隔與 ..，避免跳出目標目錄
+        if (name && !/[/\\]/.test(name) && name !== "." && name !== "..") {
           void ok(name).catch((err) => alert(`操作失敗：${err}`));
         }
       } else if (e.key === "Escape") finish();

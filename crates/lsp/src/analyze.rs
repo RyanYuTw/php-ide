@@ -15,6 +15,16 @@ pub fn parse(src: &str) -> Option<Tree> {
     parser.parse(src, None)
 }
 
+/// byte offset → LSP Position（line + UTF-16 character），byte_offset 的反向。
+pub fn position_at(src: &str, byte: usize) -> (u32, u32) {
+    let byte = byte.min(src.len());
+    let before = &src[..byte];
+    let line = before.bytes().filter(|&b| b == b'\n').count() as u32;
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    let character = src[line_start..byte].encode_utf16().count() as u32;
+    (line, character)
+}
+
 /// LSP Position（行 + UTF-16 code unit）轉 byte offset。
 pub fn byte_offset(src: &str, line: u32, character: u32) -> usize {
     let mut offset = 0usize;

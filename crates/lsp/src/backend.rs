@@ -43,6 +43,28 @@ impl Backend {
         self.docs.insert(uri, text);
     }
 
+    /// tree-sitter 語法錯誤 → publishDiagnostics。
+    async fn publish_syntax_diagnostics(&self, uri: Url) {
+        let Some(src) = self.docs.get(&uri).map(|d| d.clone()) else {
+            return;
+        };
+        let diagnostics = indexer::parser::syntax_errors(&src)
+            .into_iter()
+            .map(|e| {
+                let (sl, sc) = analyze::position_at(&src, e.start);
+                let (el, ec) = analyze::position_at(&src, e.end);
+                Diagnostic {
+                    range: Range::new(Position::new(sl, sc), Position::new(el, ec)),
+                    severity: Some(DiagnosticSeverity::ERROR),
+                    source: Some("phpls".into()),
+                    message: e.message,
+                    ..Default::default()
+                }
+            })
+            .collect();
+        self.client.publish_diagnostics(uri, diagnostics, None).await;
+    }
+
     /// 把 `::` 左側的 owner token 解析成類別 FQN。
     fn resolve_static_owner(&self, owner: &str, src: &str, offset: usize) -> Option<String> {
         let scope = analyze::scope_at(src, offset);
@@ -337,18 +359,24 @@ impl LanguageServer for Backend {
     }
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
-        self.update_doc(params.text_document.uri, params.text_document.text);
+        self.update_doc(params.text_document.uri.clone(), params.text_document.text);
+        self.publish_syntax_diagnostics(params.text_document.uri).await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
         // FULL sync：最後一筆變更即完整內容
         if let Some(change) = params.content_changes.into_iter().last() {
-            self.update_doc(params.text_document.uri, change.text);
+            self.update_doc(params.text_document.uri.clone(), change.text);
+            self.publish_syntax_diagnostics(params.text_document.uri).await;
         }
     }
 
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
         self.docs.remove(&params.text_document.uri);
+        // 清掉該檔診斷
+        self.client
+            .publish_diagnostics(params.text_document.uri, Vec::new(), None)
+            .await;
     }
 
     async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
