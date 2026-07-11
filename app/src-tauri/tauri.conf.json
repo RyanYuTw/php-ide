@@ -24,7 +24,15 @@
     }
   },
   "bundle": {
-    "active": false,
-    "icon": ["icons/icon.png"]
+    "active": true,
+    "targets": ["app"],
+    "icon": ["icons/icon.icns", "icons/icon.ico", "icons/icon.png"],
+    "externalBin": ["binaries/phpls", "binaries/phpls-lsp"],
+    "resources": {
+      "../sidecar/claude.mjs": "sidecar/claude.mjs",
+      "../node_modules/@anthropic-ai/claude-agent-sdk": "sidecar/node_modules/@anthropic-ai/claude-agent-sdk",
+      "../node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64": "sidecar/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64",
+      "../node_modules/@anthropic-ai/sdk": "sidecar/node_modules/@anthropic-ai/sdk"
+    }
   }
 }

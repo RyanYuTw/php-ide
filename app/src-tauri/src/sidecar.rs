@@ -7,7 +7,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Emitter, State};
+use tauri::path::BaseDirectory;
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Default)]
 pub struct SidecarState {
@@ -32,10 +33,19 @@ fn node_binary() -> Result<String, String> {
     Ok(path)
 }
 
-/// 開發模式下 current_exe 在 target/debug/，workspace 根即其上兩層。
-fn sidecar_script() -> Result<std::path::PathBuf, String> {
+/// 打包後腳本在 Resource 目錄；開發模式下 current_exe 在 target/debug/，
+/// workspace 根即其上兩層。
+fn sidecar_script(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     if let Ok(path) = std::env::var("CLAUDE_SIDECAR_PATH") {
         return Ok(path.into());
+    }
+    if let Ok(bundled) = app
+        .path()
+        .resolve("sidecar/claude.mjs", BaseDirectory::Resource)
+    {
+        if bundled.exists() {
+            return Ok(bundled);
+        }
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let script = exe
@@ -66,7 +76,7 @@ pub fn claude_start(
         let _ = old.kill();
     }
     let mut cmd = Command::new(node_binary()?);
-    cmd.arg(sidecar_script()?).arg(&cwd);
+    cmd.arg(sidecar_script(&app)?).arg(&cwd);
     if let Some(session) = resume.filter(|s| !s.is_empty()) {
         cmd.arg(session);
     }
