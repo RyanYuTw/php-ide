@@ -36,11 +36,15 @@ cargo run -p phpls -- symbols /path/to/php/project "UserController"
 cargo build -p phpls-lsp        # app 會找同 target 目錄下的 phpls-lsp
 cd app && npm install && npm run tauri dev
 
-# Production 打包（.app，含 phpls / phpls-lsp / Claude sidecar）
+# Production 打包（.app + .dmg，含 phpls / phpls-lsp / Claude sidecar）
 scripts/prepare_bundle.sh       # release build 並放進 app/src-tauri/binaries/
-cd app && npm run tauri build   # 產出 target/release/bundle/macos/open-phpstorm.app
+cd app && npm run tauri build   # 產出 target/release/bundle/{macos,dmg}/
 ```
 
 打包內容：phpls 與 phpls-lsp 以 externalBin 進 `Contents/MacOS/`（與主執行檔同層，
 路徑解析不變）；sidecar 腳本與 Agent SDK 套件以 resources 進
 `Contents/Resources/sidecar/`。執行時仍需系統有 Node.js（向登入 shell 解析）。
+
+簽名預設 ad-hoc（`signingIdentity: "-"`，僅本機可直接執行）；要散布給其他機器，
+以 `APPLE_SIGNING_IDENTITY` 環境變數指定 Developer ID Application 憑證再
+notarize（`xcrun notarytool submit`）。
