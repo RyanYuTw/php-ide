@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod debug;
 mod lsp;
 mod pty;
 
@@ -45,6 +46,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(lsp::LspState::default())
         .manage(pty::PtyState::default())
+        .manage(debug::DbgState::default())
         .invoke_handler(tauri::generate_handler![
             list_dir,
             read_file,
@@ -54,6 +56,8 @@ fn main() {
             pty::pty_spawn,
             pty::pty_write,
             pty::pty_resize,
+            debug::dbg_listen,
+            debug::dbg_send,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 啟動失敗");

@@ -3,10 +3,21 @@ import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirro
 import { php } from "@codemirror/lang-php";
 import { bracketMatching, indentUnit } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
-import { EditorState } from "@codemirror/state";
-import { EditorView, keymap, lineNumbers, highlightActiveLine } from "@codemirror/view";
+import { EditorState, RangeSet, StateEffect, StateField } from "@codemirror/state";
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  gutter,
+  GutterMarker,
+  keymap,
+  lineNumbers,
+  highlightActiveLine,
+} from "@codemirror/view";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { invoke } from "@tauri-apps/api/core";
+
+import { breakpoints } from "./breakpoints";
 
 import { LspClient, uriToPath } from "./lsp/client";
 import {
@@ -22,6 +33,68 @@ interface Tab {
   dirty: boolean;
   el: HTMLElement;
 }
+
+// ── 斷點 gutter ─────────────────────────────────────
+const breakpointEffect = StateEffect.define<{ pos: number; on: boolean }>({
+  map: (val, mapping) => ({ pos: mapping.mapPos(val.pos), on: val.on }),
+});
+
+const breakpointMarker = new (class extends GutterMarker {
+  toDOM() {
+    const dot = document.createElement("span");
+    dot.className = "cm-breakpoint-dot";
+    dot.textContent = "●";
+    return dot;
+  }
+})();
+
+const breakpointField = StateField.define<RangeSet<GutterMarker>>({
+  create: () => RangeSet.empty,
+  update(set, tr) {
+    set = set.map(tr.changes);
+    for (const e of tr.effects) {
+      if (!e.is(breakpointEffect)) continue;
+      set = e.value.on
+        ? set.update({ add: [breakpointMarker.range(e.value.pos)] })
+        : set.update({ filter: (from) => from !== e.value.pos });
+    }
+    return set;
+  },
+});
+
+function breakpointGutter(path: string) {
+  return [
+    breakpointField,
+    gutter({
+      class: "cm-breakpoint-gutter",
+      markers: (v) => v.state.field(breakpointField),
+      domEventHandlers: {
+        mousedown(view, block) {
+          const line = view.state.doc.lineAt(block.from);
+          const on = breakpoints.toggle(path, line.number);
+          view.dispatch({ effects: breakpointEffect.of({ pos: line.from, on }) });
+          return true;
+        },
+      },
+    }),
+  ];
+}
+
+// ── 執行中行高亮 ────────────────────────────────────
+const debugLineEffect = StateEffect.define<number | null>(); // 行首 pos 或 null 清除
+const debugLineDeco = Decoration.line({ class: "cm-debug-line" });
+const debugLineField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    deco = deco.map(tr.changes);
+    for (const e of tr.effects) {
+      if (!e.is(debugLineEffect)) continue;
+      deco = e.value == null ? Decoration.none : Decoration.set([debugLineDeco.range(e.value)]);
+    }
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 export class Editor {
   private tabs = new Map<string, Tab>();
@@ -59,6 +132,25 @@ export class Editor {
     await invoke("write_file", { path: tab.path, content: tab.view.state.doc.toString() });
     tab.dirty = false;
     this.renderTabLabel(tab);
+  }
+
+  private debugLineTab: Tab | null = null;
+
+  /** 除錯中斷點：開檔、捲動並高亮該行（1-based）。 */
+  async showDebugLine(path: string, line: number): Promise<void> {
+    this.clearDebugLine();
+    await this.open(path, { path, line: line - 1, character: 0 });
+    const tab = this.tabs.get(path);
+    if (!tab) return;
+    const doc = tab.view.state.doc;
+    if (line > doc.lines) return;
+    tab.view.dispatch({ effects: debugLineEffect.of(doc.line(line).from) });
+    this.debugLineTab = tab;
+  }
+
+  clearDebugLine(): void {
+    this.debugLineTab?.view.dispatch({ effects: debugLineEffect.of(null) });
+    this.debugLineTab = null;
   }
 
   /** 套用跨檔編輯（rename）：開啟中的分頁走 dispatch，其餘直接改磁碟。 */
@@ -117,6 +209,7 @@ export class Editor {
       }),
     ];
     if (path.endsWith(".php")) {
+      extensions.push(breakpointGutter(path), debugLineField);
       extensions.push(php());
       extensions.push(
         lspExtensions(

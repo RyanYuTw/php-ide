@@ -21,6 +21,20 @@
       <div id="terminal-panel">
         <div id="terminal"></div>
       </div>
+      <aside id="debug-panel">
+        <div id="debug-toolbar">
+          <button data-cmd="run" title="繼續">▶</button>
+          <button data-cmd="step_over" title="逐行（Step Over）">⤼</button>
+          <button data-cmd="step_into" title="進入（Step Into）">⤵</button>
+          <button data-cmd="step_out" title="跳出（Step Out）">⤴</button>
+          <button data-cmd="stop" title="停止">⏹</button>
+        </div>
+        <div id="debug-status">等待 Xdebug 連線（port 9003）</div>
+        <div class="debug-section-title">呼叫堆疊</div>
+        <div id="debug-stack"></div>
+        <div class="debug-section-title">變數</div>
+        <div id="debug-vars"></div>
+      </aside>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
