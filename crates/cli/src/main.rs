@@ -1,3 +1,5 @@
+mod mcp;
+
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
@@ -24,6 +26,8 @@ enum Command {
     },
     /// 索引後持續監控檔案變動，顯示增量更新耗時
     Watch { path: PathBuf },
+    /// 以 MCP stdio server 曝露索引（給 Claude 等 agent 使用）
+    Mcp { path: PathBuf },
 }
 
 fn main() -> anyhow::Result<()> {
@@ -65,6 +69,7 @@ fn main() -> anyhow::Result<()> {
                 println!("  {action} {} ({:.1?})", file.display(), elapsed);
             })?;
         }
+        Command::Mcp { path } => mcp::run(path)?,
     }
     Ok(())
 }
