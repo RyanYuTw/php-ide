@@ -3,3 +3,5 @@
 .DS_Store
 /reference/
 node_modules/
+app/dist/
+app/src-tauri/gen/

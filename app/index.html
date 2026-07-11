@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-TW">
+  <head>
+    <meta charset="UTF-8" />
+    <title>open-phpstorm</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar">
+        <div id="sidebar-header">
+          <button id="open-folder" title="開啟資料夾">開啟資料夾</button>
+        </div>
+        <div id="filetree"></div>
+      </aside>
+      <div id="main">
+        <div id="tabs"></div>
+        <div id="editor"></div>
+        <div id="status-bar"><span id="status-lsp">LSP：未啟動</span><span id="status-file"></span></div>
+      </div>
+      <div id="terminal-panel">
+        <div id="terminal"></div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
