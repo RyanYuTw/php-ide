@@ -7,6 +7,7 @@ import { DebugPanel } from "./debugpanel";
 import { Editor } from "./editor";
 import { FileTree } from "./filetree";
 import { LspClient } from "./lsp/client";
+import { QuickOpen } from "./quickopen";
 import { Terminal } from "./terminal";
 import "./style.css";
 
@@ -17,6 +18,7 @@ const terminal = new Terminal();
 const dbg = new DbgpClient();
 new DebugPanel(dbg, editor);
 const chat = new ChatPanel();
+const quickOpen = new QuickOpen(editor, lsp);
 const statusLsp = document.getElementById("status-lsp")!;
 
 // Xdebug 連入不需先開資料夾，app 啟動即監聽
@@ -24,6 +26,7 @@ void dbg.listen(9003).catch((e) => console.error("Xdebug 監聽失敗", e));
 
 async function openFolder(root: string): Promise<void> {
   await tree.load(root);
+  quickOpen.setRoot(root);
   void terminal.start(root).catch((e) => console.error("PTY 啟動失敗", e));
   void chat.start(root).catch((e) => console.error("Claude sidecar 啟動失敗", e));
   statusLsp.textContent = "LSP：索引中…";

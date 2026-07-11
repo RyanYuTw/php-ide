@@ -379,6 +379,55 @@ body.chat #chat-panel { display: flex; }
 }
 #chat-stop:disabled { opacity: 0.35; cursor: default; }
 
+/* ── 快速導航 palette ─────────────────── */
+#quickopen {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: none;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 12vh;
+  background: rgba(0, 0, 0, 0.35);
+}
+#quickopen.show { display: flex; }
+.qo-box {
+  width: 560px;
+  max-width: 90vw;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+}
+.qo-box input {
+  width: 100%;
+  background: var(--bg);
+  color: var(--fg);
+  border: none;
+  border-bottom: 1px solid var(--border);
+  padding: 10px 12px;
+  font-size: 14px;
+  outline: none;
+}
+.qo-list { max-height: 45vh; overflow-y: auto; }
+.qo-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.qo-item.active { background: var(--accent); color: #fff; }
+.qo-detail {
+  color: var(--fg-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.qo-item.active .qo-detail { color: rgba(255, 255, 255, 0.75); }
+
 .rename-input {
   position: fixed;
   z-index: 100;
