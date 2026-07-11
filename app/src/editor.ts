@@ -206,6 +206,13 @@ export class Editor {
     }
   }
 
+  /** 關掉符合條件的分頁（檔案樹刪除/改名後同步）。 */
+  closeWhere(pred: (path: string) => boolean): void {
+    for (const tab of [...this.tabs.values()]) {
+      if (pred(tab.path)) this.close(tab);
+    }
+  }
+
   /** commit 後全部分頁重抓變更標記。 */
   refreshAllGitDiffs(): void {
     for (const tab of this.tabs.values()) void this.refreshGitDiff(tab);

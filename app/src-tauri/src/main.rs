@@ -114,6 +114,38 @@ fn write_file(path: String, content: String) -> Result<(), String> {
     std::fs::write(&path, content).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn create_file(path: String) -> Result<(), String> {
+    if std::path::Path::new(&path).exists() {
+        return Err("已存在同名檔案".into());
+    }
+    std::fs::write(&path, "").map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_dir(path: String) -> Result<(), String> {
+    std::fs::create_dir(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn rename_path(from: String, to: String) -> Result<(), String> {
+    if std::path::Path::new(&to).exists() {
+        return Err("目標已存在".into());
+    }
+    std::fs::rename(&from, &to).map_err(|e| e.to_string())
+}
+
+/// 刪除檔案或整個目錄（不可復原，由前端確認）。
+#[tauri::command]
+fn delete_path(path: String) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+    if meta.is_dir() {
+        std::fs::remove_dir_all(&path).map_err(|e| e.to_string())
+    } else {
+        std::fs::remove_file(&path).map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -159,6 +191,10 @@ fn main() {
             search_text,
             read_file,
             write_file,
+            create_file,
+            create_dir,
+            rename_path,
+            delete_path,
             lsp::lsp_start,
             lsp::lsp_send,
             pty::pty_spawn,

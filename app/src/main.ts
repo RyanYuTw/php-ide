@@ -15,7 +15,11 @@ import "./style.css";
 
 const lsp = new LspClient();
 const editor = new Editor(lsp);
-const tree = new FileTree((path) => void editor.open(path));
+const tree = new FileTree(
+  (path) => void editor.open(path),
+  // 刪除或改名後，關掉該路徑（或其下）已開的分頁
+  (path) => editor.closeWhere((p) => p === path || p.startsWith(`${path}/`))
+);
 const terminal = new Terminal();
 const dbg = new DbgpClient();
 new DebugPanel(dbg, editor);
