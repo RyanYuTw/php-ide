@@ -8,17 +8,18 @@
 - **階段二：LSP 核心**（✅ 完成）— 補全（`$this->`/`$var->` 成員含繼承鏈、`Class::` 靜態、`new` 類別、全域字首）、跳轉定義、hover、尋找引用（全專案 word-boundary 掃描）、workspace symbol、didOpen/didChange overlay。型別推導子集：typed 參數、屬性/回傳型別宣告、`new X()` 賦值、docblock `@var`/`@param`、`->` 鏈式解析（`$this->user->getName()`）。已知限制：無條件分支型別合流、無泛型（`Collection<User>`）、references 為文字比對非語意過濾
 - **階段三：編輯器殼**（✅ 完成）— Tauri 2 + CodeMirror 6 三面板：檔案樹（懶載入）、編輯器（PHP 語法高亮、分頁、Cmd+S 存檔）、終端機（xterm.js + portable-pty）。LSP 走 Tauri command/event 橋接 phpls-lsp stdio：補全、hover、跳轉定義（Cmd+Click / F12 / Cmd+B）、didChange overlay 同步
 - **階段四：日常剛需**（✅ 完成）— 自動 `use` 導入（類別補全附 additionalTextEdits，接在最後一條 use 之後）、rename（F2；區域變數限本檔，其餘全專案 word-boundary，開啟分頁走 CM dispatch、未開啟直接改磁碟）、LSP 內建檔案 watcher（磁碟變動 50ms 增量重建索引）、Xdebug 除錯（直接對接 DBGp 而非繞 DAP：app 啟動即監聽 9003，斷點 gutter、step 工具列、call stack、變數檢視、執行行高亮；無 Xdebug 環境可用 `scripts/dbgp_mock.py` 模擬）
-- **階段五：Claude Code 整合** — fork [Claudian](https://github.com/YishenTu/claudian)（MIT）核心層，Node sidecar 跑 Agent SDK，索引包成 MCP server 餵給 Claude
+- **階段五：Claude Code 整合**（✅ 完成）— 索引以 `phpls mcp` 曝露為 MCP stdio server（search_symbols / find_definition / find_references / class_info，含 watcher 即時更新）；Node sidecar 跑 `@anthropic-ai/claude-agent-sdk`（Tauri 無 Node runtime，故以子行程承載，stdin/stdout JSON lines）；聊天面板：串流回覆、工具呼叫顯示、權限審批（canUseTool 轉發 UI）、中斷。架構模式取自 [Claudian](https://github.com/YishenTu/claudian)（MIT，persistent query、串流去重、審批流），但因 UI 與宿主環境完全不同，實作為精簡自寫版而非整層 fork
 
 ## 架構
 
 ```
 crates/
   indexer/   # PHP 解析、symbol table、檔案監控與增量索引
-  cli/       # phpls 驗證工具：index / symbols / watch
+  cli/       # phpls 工具：index / symbols / watch / mcp（MCP stdio server）
   lsp/       # phpls-lsp：tower-lsp server（補全/定義/hover/symbol）
-app/         # 桌面 IDE：Vite + TS 前端（CodeMirror 6、xterm.js）
-  src-tauri/ # Tauri 2 後端：LSP stdio 橋、PTY、檔案指令
+app/         # 桌面 IDE：Vite + TS 前端（CodeMirror 6、xterm.js、聊天面板）
+  sidecar/   # Claude sidecar：Node 跑 Agent SDK，JSON lines 協定
+  src-tauri/ # Tauri 2 後端：LSP stdio 橋、PTY、DBGp、sidecar 橋、檔案指令
 fixtures/    # PHP 測試素材
 scripts/     # lsp_smoke.py：LSP 端對端驗證
 reference/   # 參考程式碼（不入版控）

@@ -1,6 +1,7 @@
 // 三面板組裝：檔案樹 + 編輯器 + 終端機，開資料夾即啟動 LSP 與 shell。
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
+import { ChatPanel } from "./chat";
 import { DbgpClient } from "./dbgp";
 import { DebugPanel } from "./debugpanel";
 import { Editor } from "./editor";
@@ -15,6 +16,7 @@ const tree = new FileTree((path) => void editor.open(path));
 const terminal = new Terminal();
 const dbg = new DbgpClient();
 new DebugPanel(dbg, editor);
+const chat = new ChatPanel();
 const statusLsp = document.getElementById("status-lsp")!;
 
 // Xdebug 連入不需先開資料夾，app 啟動即監聽
@@ -23,6 +25,7 @@ void dbg.listen(9003).catch((e) => console.error("Xdebug 監聽失敗", e));
 async function openFolder(root: string): Promise<void> {
   await tree.load(root);
   void terminal.start(root).catch((e) => console.error("PTY 啟動失敗", e));
+  void chat.start(root).catch((e) => console.error("Claude sidecar 啟動失敗", e));
   statusLsp.textContent = "LSP：索引中…";
   try {
     await lsp.start(root);

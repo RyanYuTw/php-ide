@@ -10,6 +10,7 @@
       <aside id="sidebar">
         <div id="sidebar-header">
           <button id="open-folder" title="開啟資料夾">開啟資料夾</button>
+          <button id="chat-toggle" title="Claude 助手">✳</button>
         </div>
         <div id="filetree"></div>
       </aside>
@@ -34,6 +35,14 @@
         <div id="debug-stack"></div>
         <div class="debug-section-title">變數</div>
         <div id="debug-vars"></div>
+      </aside>
+      <aside id="chat-panel">
+        <div id="chat-header"><span>Claude</span><span id="chat-model"></span></div>
+        <div id="chat-log"></div>
+        <div id="chat-inputbar">
+          <textarea id="chat-input" rows="3" placeholder="問 Claude…（Enter 送出，Shift+Enter 換行）"></textarea>
+          <button id="chat-stop" title="中斷" disabled>⏹</button>
+        </div>
       </aside>
     </div>
     <script type="module" src="/src/main.ts"></script>

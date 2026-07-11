@@ -3,6 +3,7 @@
 mod debug;
 mod lsp;
 mod pty;
+mod sidecar;
 
 use serde::Serialize;
 
@@ -47,6 +48,7 @@ fn main() {
         .manage(lsp::LspState::default())
         .manage(pty::PtyState::default())
         .manage(debug::DbgState::default())
+        .manage(sidecar::SidecarState::default())
         .invoke_handler(tauri::generate_handler![
             list_dir,
             read_file,
@@ -58,6 +60,8 @@ fn main() {
             pty::pty_resize,
             debug::dbg_listen,
             debug::dbg_send,
+            sidecar::claude_start,
+            sidecar::claude_send,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 啟動失敗");

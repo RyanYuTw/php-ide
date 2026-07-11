@@ -2556,6 +2556,7 @@ dependencies = [
  "anyhow",
  "clap",
  "indexer",
+ "serde_json",
 ]
 
 [[package]]

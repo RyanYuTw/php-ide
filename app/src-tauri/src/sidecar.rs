@@ -1,0 +1,121 @@
+//! Claude sidecar 橋接：spawn Node 跑 Agent SDK，stdin/stdout 走 JSON lines。
+//!
+//! Tauri 沒有 Node runtime，Agent SDK 只有 Node 版，故以子行程承載；
+//! 協定內容（SDK 訊息、權限請求）由前端解析，這裡只做行framing。
+
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Mutex;
+
+use tauri::{AppHandle, Emitter, State};
+
+#[derive(Default)]
+pub struct SidecarState {
+    stdin: Mutex<Option<ChildStdin>>,
+    child: Mutex<Option<Child>>,
+}
+
+/// GUI app 的 PATH 不含 homebrew，向登入 shell 問一次 node 的完整路徑。
+fn node_binary() -> Result<String, String> {
+    if let Ok(path) = std::env::var("NODE_BIN") {
+        return Ok(path);
+    }
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    let out = Command::new(shell)
+        .args(["-lc", "command -v node"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if path.is_empty() {
+        return Err("找不到 node，請安裝 Node.js 或設 NODE_BIN".into());
+    }
+    Ok(path)
+}
+
+/// 開發模式下 current_exe 在 target/debug/，workspace 根即其上兩層。
+fn sidecar_script() -> Result<std::path::PathBuf, String> {
+    if let Ok(path) = std::env::var("CLAUDE_SIDECAR_PATH") {
+        return Ok(path.into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let script = exe
+        .ancestors()
+        .nth(3)
+        .map(|root| root.join("app/sidecar/claude.mjs"))
+        .filter(|p| p.exists());
+    script.ok_or_else(|| "找不到 sidecar 腳本，可設 CLAUDE_SIDECAR_PATH".into())
+}
+
+fn phpls_binary() -> Option<std::path::PathBuf> {
+    if let Ok(path) = std::env::var("PHPLS_BIN") {
+        return Some(path.into());
+    }
+    let exe = std::env::current_exe().ok()?;
+    let sibling = exe.parent()?.join("phpls");
+    sibling.exists().then_some(sibling)
+}
+
+#[tauri::command]
+pub fn claude_start(
+    app: AppHandle,
+    state: State<'_, SidecarState>,
+    cwd: String,
+) -> Result<(), String> {
+    if let Some(mut old) = state.child.lock().unwrap().take() {
+        let _ = old.kill();
+    }
+    let mut cmd = Command::new(node_binary()?);
+    cmd.arg(sidecar_script()?)
+        .arg(&cwd)
+        .current_dir(&cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(phpls) = phpls_binary() {
+        cmd.env("PHPLS_BIN", phpls);
+    }
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    *state.stdin.lock().unwrap() = child.stdin.take();
+    *state.child.lock().unwrap() = Some(child);
+
+    let app_out = app.clone();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let _ = app_out.emit("claude-message", line);
+        }
+        let _ = app_out.emit("claude-exit", ());
+    });
+    // sidecar 的診斷輸出（SDK 警告等）進 app log，不進協定
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            eprintln!("[claude-sidecar] {line}");
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub fn claude_send(state: State<'_, SidecarState>, payload: String) -> Result<(), String> {
+    let mut guard = state.stdin.lock().unwrap();
+    let stdin = guard.as_mut().ok_or("Claude sidecar 尚未啟動")?;
+    stdin
+        .write_all(payload.as_bytes())
+        .and_then(|_| stdin.write_all(b"\n"))
+        .and_then(|_| stdin.flush())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_node_via_login_shell() {
+        let path = node_binary().expect("測試環境應有 node");
+        assert!(path.contains("node"), "{path}");
+        assert!(std::path::Path::new(&path).exists(), "{path}");
+    }
+}
