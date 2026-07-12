@@ -10,6 +10,7 @@ interface StatusEntry {
 
 export class GitPanel {
   private statusEl: HTMLElement;
+  private toggleBtn: HTMLElement;
   private overlay: HTMLElement;
   private fileList: HTMLElement;
   private message: HTMLTextAreaElement;
@@ -20,6 +21,8 @@ export class GitPanel {
   constructor(private editor: Editor) {
     this.statusEl = document.getElementById("status-git")!;
     this.statusEl.addEventListener("click", () => void this.openDialog());
+    this.toggleBtn = document.getElementById("git-toggle")!;
+    this.toggleBtn.addEventListener("click", () => void this.openDialog());
 
     this.overlay = document.createElement("div");
     this.overlay.id = "gitcommit";
@@ -105,11 +108,13 @@ export class GitPanel {
       this.fileList.append(row);
     }
     this.overlay.classList.add("show");
+    this.toggleBtn.classList.add("active");
     this.message.focus();
   }
 
   private close(): void {
     this.overlay.classList.remove("show");
+    this.toggleBtn.classList.remove("active");
   }
 
   private async commit(): Promise<void> {

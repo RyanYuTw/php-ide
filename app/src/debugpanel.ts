@@ -41,6 +41,11 @@ export class DebugPanel {
       this.render([], []);
       document.body.classList.remove("debugging");
     });
+
+    // activity bar 圖示：與 session 自動開關的行為互不干擾，純粹手動顯示/隱藏面板
+    document.getElementById("debug-toggle")!.addEventListener("click", () => {
+      document.body.classList.toggle("debugging");
+    });
   }
 
   private exec(cmd: string): void {

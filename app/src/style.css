@@ -68,7 +68,9 @@ body.debugging.chat #app {
   border-radius: 4px;
 }
 .activity-btn:hover { color: var(--fg); background: var(--bg-hover); }
-body.chat #chat-toggle.activity-btn {
+body.chat #chat-toggle.activity-btn,
+body.debugging #debug-toggle.activity-btn,
+#git-toggle.activity-btn.active {
   color: var(--fg);
   border-left-color: var(--accent);
   background: var(--bg-hover);
