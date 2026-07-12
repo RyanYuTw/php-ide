@@ -1,5 +1,6 @@
 mod analyze;
 mod backend;
+mod inspections;
 
 use backend::Backend;
 use tower_lsp::{LspService, Server};

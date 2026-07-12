@@ -43,13 +43,15 @@ impl Backend {
         self.docs.insert(uri, text);
     }
 
-    /// tree-sitter 語法錯誤 → publishDiagnostics。
+    /// tree-sitter 語法錯誤 + inspections（未使用變數、未定義方法呼叫）→ publishDiagnostics。
+    /// inspections 建立在語法樹上，語法有錯誤時樹不可靠，只送語法錯誤本身、不跑 inspections。
     async fn publish_syntax_diagnostics(&self, uri: Url) {
         let Some(src) = self.docs.get(&uri).map(|d| d.clone()) else {
             return;
         };
-        let diagnostics = indexer::parser::syntax_errors(&src)
-            .into_iter()
+        let syntax_errors = indexer::parser::syntax_errors(&src);
+        let mut diagnostics: Vec<Diagnostic> = syntax_errors
+            .iter()
             .map(|e| {
                 let (sl, sc) = analyze::position_at(&src, e.start);
                 let (el, ec) = analyze::position_at(&src, e.end);
@@ -57,12 +59,102 @@ impl Backend {
                     range: Range::new(Position::new(sl, sc), Position::new(el, ec)),
                     severity: Some(DiagnosticSeverity::ERROR),
                     source: Some("phpls".into()),
-                    message: e.message,
+                    message: e.message.clone(),
                     ..Default::default()
                 }
             })
             .collect();
+        if syntax_errors.is_empty() {
+            diagnostics.extend(self.unused_variable_diagnostics(&src));
+            diagnostics.extend(self.undefined_method_diagnostics(&src));
+        }
         self.client.publish_diagnostics(uri, diagnostics, None).await;
+    }
+
+    fn unused_variable_diagnostics(&self, src: &str) -> Vec<Diagnostic> {
+        crate::inspections::unused_variables(src)
+            .into_iter()
+            .map(|f| {
+                let (sl, sc) = analyze::position_at(src, f.start);
+                let (el, ec) = analyze::position_at(src, f.end);
+                Diagnostic {
+                    range: Range::new(Position::new(sl, sc), Position::new(el, ec)),
+                    severity: Some(DiagnosticSeverity::WARNING),
+                    source: Some("phpls".into()),
+                    message: f.message,
+                    ..Default::default()
+                }
+            })
+            .collect()
+    }
+
+    /// 呼叫類別上不存在的方法（`$var->foo()` / `Class::foo()`）。只在能可靠解析出
+    /// 目標類別、且該類別（含祖先）已被索引、沒有 __call/__callStatic 魔術方法時
+    /// 才回報，避免對動態行為或未索引到的外部類別誤判。
+    fn undefined_method_diagnostics(&self, src: &str) -> Vec<Diagnostic> {
+        let Some(tree) = analyze::parse(src) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        self.walk_calls(tree.root_node(), src, &mut out);
+        out
+    }
+
+    fn walk_calls(&self, node: tree_sitter::Node, src: &str, out: &mut Vec<Diagnostic>) {
+        match node.kind() {
+            "member_call_expression" => self.check_call(src, node, Access::Arrow, out),
+            "scoped_call_expression" => self.check_call(src, node, Access::DoubleColon, out),
+            _ => {}
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            self.walk_calls(child, src, out);
+        }
+    }
+
+    fn check_call(&self, src: &str, call: tree_sitter::Node, expect: Access, out: &mut Vec<Diagnostic>) {
+        let Some(name_node) = call.child_by_field_name("name") else {
+            return;
+        };
+        if name_node.kind() != "name" {
+            return; // 動態方法名（$method、變數）沒有靜態解析的基礎，不判斷
+        }
+        let offset = name_node.start_byte();
+        let Some(word) = analyze::word_at(src, offset) else {
+            return;
+        };
+        if word.access != expect {
+            return;
+        }
+        let class_fqn = match word.access {
+            Access::Arrow => self.resolve_chain(src, offset, &word.owner_chain),
+            Access::DoubleColon => {
+                self.resolve_static_owner(word.owner.as_deref().unwrap_or(""), src, offset)
+            }
+            Access::Bare => return,
+        };
+        let Some(class_fqn) = class_fqn else {
+            return; // owner 型別不明，不確定就不報
+        };
+        if self.index.class_info(&class_fqn).is_none() {
+            return; // 沒索引到（外部套件/vendor），不確定就不報
+        }
+        let magic = if word.access == Access::Arrow { "__call" } else { "__callStatic" };
+        if !self.find_member(&class_fqn, magic).is_empty() {
+            return;
+        }
+        if !self.find_member(&class_fqn, &word.word).is_empty() {
+            return;
+        }
+        let (sl, sc) = analyze::position_at(src, name_node.start_byte());
+        let (el, ec) = analyze::position_at(src, name_node.end_byte());
+        out.push(Diagnostic {
+            range: Range::new(Position::new(sl, sc), Position::new(el, ec)),
+            severity: Some(DiagnosticSeverity::WARNING),
+            source: Some("phpls".into()),
+            message: format!("{class_fqn} 沒有方法 {}()", word.word),
+            ..Default::default()
+        });
     }
 
     /// 把 `::` 左側的 owner token 解析成類別 FQN。

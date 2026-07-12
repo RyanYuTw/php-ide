@@ -46,6 +46,7 @@ class Lsp:
             [str(BIN)], stdin=subprocess.PIPE, stdout=subprocess.PIPE
         )
         self.next_id = 0
+        self.diagnostics = {}  # uri -> 最新一批 publishDiagnostics
 
     def send(self, method, params, notification=False):
         msg = {"jsonrpc": "2.0", "method": method, "params": params}
@@ -71,6 +72,10 @@ class Lsp:
     def wait(self, msg_id):
         while True:
             msg = self.read_msg()
+            if msg.get("method") == "textDocument/publishDiagnostics":
+                params = msg["params"]
+                self.diagnostics[params["uri"]] = params["diagnostics"]
+                continue
             if msg.get("id") == msg_id and "method" not in msg:
                 return msg.get("result")
 
@@ -245,6 +250,27 @@ def main():
     check("Extract Method 新方法內含選取的兩行敘述",
           bool(def_edit) and "$b = $a + 2;" in def_edit["newText"] and "echo $b;" in def_edit["newText"],
           str(def_edit))
+
+    # 4f6. Inspections：未使用變數 + 呼叫類別上不存在的方法（publishDiagnostics 推播）
+    insp_src = ("<?php\n\nnamespace App\\Http;\n\nuse App\\Models\\User;\n\n"
+                "class InspectMe\n{\n"
+                "    public function run(): void\n    {\n"
+                "        $unused = 1;\n"
+                "        $u = new User();\n"
+                "        $u->noSuchMethod();\n"
+                "        $u->getName();\n"
+                "    }\n}\n")
+    insp_uri = (FIXTURES / "Inspections.php").as_uri()
+    lsp.send("textDocument/didOpen", {
+        "textDocument": {"uri": insp_uri, "languageId": "php", "version": 1, "text": insp_src},
+    }, notification=True)
+    lsp.send("workspace/symbol", {"query": "__flush_diagnostics__"})  # 逼一次 round-trip收下 notification
+    messages = [d["message"] for d in lsp.diagnostics.get(insp_uri, [])]
+    check("inspections 偵測未使用變數 $unused", any("$unused" in m for m in messages), str(messages))
+    check("inspections 偵測 User 沒有 noSuchMethod",
+          any("noSuchMethod" in m for m in messages), str(messages))
+    check("inspections 不誤報真實存在的 getName",
+          not any("getName" in m for m in messages), str(messages))
 
     # 4g. 類別名補全 → 自動 use 導入（Repository 不在 use 清單）
     items = lsp.send("textDocument/completion",
