@@ -207,6 +207,37 @@ def main():
     check("codeAction 建議 Import App\\Contracts\\Repository",
           any("App\\Contracts\\Repository" in t for t in titles), str(titles))
 
+    # 4f5. Extract Method：選取兩行敘述抽成新方法，區塊內賦值的 $b 不當參數
+    em_src = ("<?php\n\nclass Calc\n{\n"
+              "    public function run(): void\n"
+              "    {\n"
+              "        $a = 1;\n"
+              "        $b = $a + 2;\n"
+              "        echo $b;\n"
+              "    }\n}\n")
+    em_uri = (FIXTURES / "ExtractMethod.php").as_uri()
+    lsp.send("textDocument/didOpen", {
+        "textDocument": {"uri": em_uri, "languageId": "php", "version": 1, "text": em_src},
+    }, notification=True)
+    em_start = pos(em_src, "$b = $a + 2;")
+    em_end = pos(em_src, "echo $b;", delta=len("echo $b;"))
+    actions = lsp.send("textDocument/codeAction", {
+        "textDocument": {"uri": em_uri},
+        "range": {"start": em_start, "end": em_end},
+        "context": {"diagnostics": []},
+    })
+    titles = [a["title"] for a in (actions or [])]
+    check("codeAction Extract Method 標題", titles == ["Extract Method"], str(titles))
+    edits = ((actions or [{}])[0].get("edit") or {}).get("changes", {}).get(em_uri, [])
+    check("Extract Method 產生兩筆編輯（呼叫處+新方法）", len(edits) == 2, str(edits))
+    call_edit = next((e for e in edits if "$this->extracted(" in e["newText"]), None)
+    check("Extract Method 呼叫處只帶外部變數 $a（$b 是區塊內賦值不當參數）",
+          bool(call_edit) and call_edit["newText"].strip() == "$this->extracted($a);", str(call_edit))
+    def_edit = next((e for e in edits if "private function extracted" in e["newText"]), None)
+    check("Extract Method 新方法內含選取的兩行敘述",
+          bool(def_edit) and "$b = $a + 2;" in def_edit["newText"] and "echo $b;" in def_edit["newText"],
+          str(def_edit))
+
     # 4g. 類別名補全 → 自動 use 導入（Repository 不在 use 清單）
     items = lsp.send("textDocument/completion",
                      {**doc, "position": pos(PLAYGROUND, "new Reposit", 11)})

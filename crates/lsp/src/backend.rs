@@ -292,6 +292,111 @@ const WORD_KINDS: &[SymbolKind] = &[
     SymbolKind::Constant,
 ];
 
+/// 選取的敘述抽取為新的 private method，原處換成 `$this->extracted(...)`。
+/// 選取範圍內出現的 `$變數`（除了 `$this`）當成新方法的參數；不處理選取範圍
+/// 計算出、選取範圍之後還會用到的區域變數（回傳值），這種情況需使用者自行調整。
+fn extract_method_action(src: &str, uri: &Url, start: usize, end: usize) -> Option<CodeActionOrCommand> {
+    let (func_start, func_end) = analyze::enclosing_function(src, start, end)?;
+    if start < func_start || end > func_end {
+        return None;
+    }
+
+    // 選取範圍展開成整行，避免切到一半的敘述
+    let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = src[end..].find('\n').map_or(src.len(), |i| end + i + 1);
+    let selected = &src[line_start..line_end];
+    if selected.trim().is_empty() {
+        return None;
+    }
+
+    let call_indent: String = selected.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let func_line_start = src[..func_start].rfind('\n').map_or(0, |i| i + 1);
+    let func_indent: String = src[func_line_start..func_start]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
+
+    let params = scan_variables(selected);
+    let arg_list = params.join(", ");
+    let call_stmt = format!("{call_indent}$this->extracted({arg_list});\n");
+    let body = if selected.ends_with('\n') {
+        selected.to_string()
+    } else {
+        format!("{selected}\n")
+    };
+    let new_method =
+        format!("\n\n{func_indent}private function extracted({arg_list})\n{func_indent}{{\n{body}{func_indent}}}\n");
+
+    let (rl, rc) = analyze::position_at(src, line_start);
+    let (rel, rec) = analyze::position_at(src, line_end);
+    let (il, ic) = analyze::position_at(src, func_end);
+    let mut changes = std::collections::HashMap::new();
+    changes.insert(
+        uri.clone(),
+        vec![
+            TextEdit {
+                range: Range::new(Position::new(rl, rc), Position::new(rel, rec)),
+                new_text: call_stmt,
+            },
+            TextEdit {
+                range: Range::new(Position::new(il, ic), Position::new(il, ic)),
+                new_text: new_method,
+            },
+        ],
+    );
+
+    Some(CodeActionOrCommand::CodeAction(CodeAction {
+        title: "Extract Method".into(),
+        kind: Some(CodeActionKind::REFACTOR_EXTRACT),
+        edit: Some(WorkspaceEdit {
+            changes: Some(changes),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }))
+}
+
+/// 掃描文字中出現的 `$變數`（排除 `$this`）當作新方法參數，依首次出現順序去重。
+/// 若變數第一次出現就是單純賦值目標（`$x = ...`，非 `==`），視為區塊內區域變數、
+/// 不當參數——這是最常見也最要緊的情況，其餘（例如 foreach 的 key/value 綁定）
+/// 未特別處理，交給使用者自行調整。
+fn scan_variables(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut vars = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut locals = std::collections::HashSet::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' {
+            let start = i;
+            let mut j = i + 1;
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                j += 1;
+            }
+            if j > start + 1 {
+                let name = &text[start..j];
+                if name != "$this" && !locals.contains(name) {
+                    let mut k = j;
+                    while k < bytes.len() && (bytes[k] == b' ' || bytes[k] == b'\t') {
+                        k += 1;
+                    }
+                    let is_assign_target =
+                        bytes.get(k) == Some(&b'=') && bytes.get(k + 1) != Some(&b'=');
+                    if is_assign_target {
+                        locals.insert(name.to_string());
+                    } else if seen.insert(name.to_string()) {
+                        vars.push(name.to_string());
+                    }
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    vars
+}
+
 #[tower_lsp::async_trait]
 impl LanguageServer for Backend {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
@@ -531,11 +636,16 @@ impl LanguageServer for Backend {
     /// Quick Fix：游標在未 import 的類別名上時，補建議 use 語句。
     async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
         let uri = params.text_document.uri;
-        let pos = params.range.start;
         let Some(src) = self.doc_text(&uri) else {
             return Ok(None);
         };
-        let offset = analyze::byte_offset(&src, pos.line, pos.character);
+        let start = analyze::byte_offset(&src, params.range.start.line, params.range.start.character);
+        let end = analyze::byte_offset(&src, params.range.end.line, params.range.end.character);
+        // 有選取範圍（非游標單點）：只提供 Extract Method，不理會 import 建議
+        if start != end {
+            return Ok(extract_method_action(&src, &uri, start, end).map(|a| vec![a]));
+        }
+        let offset = start;
         let Some(word) = analyze::word_at(&src, offset) else {
             return Ok(None);
         };
@@ -719,5 +829,41 @@ impl LanguageServer for Backend {
             })
             .collect();
         Ok(Some(infos))
+    }
+}
+
+#[cfg(test)]
+mod extract_method_tests {
+    use super::*;
+
+    fn edits(src: &str, start: usize, end: usize) -> Vec<TextEdit> {
+        let uri = Url::parse("file:///tmp/x.php").unwrap();
+        let Some(CodeActionOrCommand::CodeAction(action)) = extract_method_action(src, &uri, start, end)
+        else {
+            panic!("預期回傳 CodeAction");
+        };
+        action.edit.unwrap().changes.unwrap().remove(&uri).unwrap()
+    }
+
+    #[test]
+    fn assigned_var_is_not_a_parameter() {
+        let src = "<?php\n\nclass Calc\n{\n    public function run(): void\n    {\n        $a = 1;\n        $b = $a + 2;\n        echo $b;\n    }\n}\n";
+        let start = analyze::byte_offset(src, 7, 8); // "$b = $a + 2;" 開頭
+        let end = analyze::byte_offset(src, 8, 16); // "echo $b;" 結尾
+        let edits = edits(src, start, end);
+        let call = edits.iter().find(|e| e.new_text.contains("$this->extracted(")).unwrap();
+        assert_eq!(call.new_text.trim(), "$this->extracted($a);");
+        let def = edits.iter().find(|e| e.new_text.contains("private function extracted")).unwrap();
+        assert!(def.new_text.contains("$b = $a + 2;"), "{}", def.new_text);
+        assert!(def.new_text.contains("echo $b;"), "{}", def.new_text);
+    }
+
+    #[test]
+    fn selection_outside_any_function_yields_no_action() {
+        let src = "<?php\n\nclass Calc\n{\n    public $x = 1;\n}\n";
+        let start = analyze::byte_offset(src, 4, 4);
+        let end = analyze::byte_offset(src, 4, 15);
+        let uri = Url::parse("file:///tmp/x.php").unwrap();
+        assert!(extract_method_action(src, &uri, start, end).is_none());
     }
 }

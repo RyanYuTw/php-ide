@@ -129,6 +129,19 @@ pub fn scope_at(src: &str, offset: usize) -> Scope {
     }
 }
 
+/// 找出包住 `[start, end)` 選取範圍的最小函式/方法節點（回傳其 byte range）。
+/// 供 Extract Method 決定新方法要插在哪、縮排跟誰看齊。
+pub fn enclosing_function(src: &str, start: usize, end: usize) -> Option<(usize, usize)> {
+    let tree = parse(src)?;
+    let mut node = tree.root_node().named_descendant_for_byte_range(start, end)?;
+    loop {
+        if matches!(node.kind(), "function_definition" | "method_declaration") {
+            return Some((node.start_byte(), node.end_byte()));
+        }
+        node = node.parent()?;
+    }
+}
+
 /// `->` 鏈的一段：`$this->user->getName()` 拆成 `$this`、`user`、`getName()`。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChainSeg {

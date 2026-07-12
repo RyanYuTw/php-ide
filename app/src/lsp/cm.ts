@@ -246,6 +246,40 @@ export function lspExtensions(
     if (pick?.edit?.changes) await applyWorkspaceEdit(pick.edit.changes);
   };
 
+  /** Extract Variable：純前端純文字操作，換行插入宣告、選取處換成新變數名待覆寫。 */
+  const extractVariable = (view: EditorView): void => {
+    const sel = view.state.selection.main;
+    if (sel.empty) return;
+    const expr = view.state.doc.sliceString(sel.from, sel.to);
+    if (!expr.trim()) return;
+    const line = view.state.doc.lineAt(sel.from);
+    const indent = /^[ \t]*/.exec(line.text)?.[0] ?? "";
+    const name = "$extracted";
+    const declaration = `${indent}${name} = ${expr};\n`;
+    const nameStart = line.from + indent.length + 1; // 跳過縮排與 $，選取名稱本體待使用者輸入新名
+    view.dispatch({
+      changes: [
+        { from: line.from, to: line.from, insert: declaration },
+        { from: sel.from, to: sel.to, insert: name },
+      ],
+      selection: { anchor: nameStart, head: nameStart + name.length - 1 },
+    });
+    view.focus();
+  };
+
+  /** Extract Method：走既有 codeAction 通道，挑出 Extract Method 那筆直接套用。 */
+  const extractMethod = async (view: EditorView): Promise<void> => {
+    const sel = view.state.selection.main;
+    if (sel.empty) return;
+    const actions = await lsp.request<CodeAction[] | null>("textDocument/codeAction", {
+      textDocument: { uri },
+      range: { start: lspPos(view.state.doc, sel.from), end: lspPos(view.state.doc, sel.to) },
+      context: { diagnostics: [] },
+    });
+    const action = actions?.find((a) => a.title === "Extract Method");
+    if (action?.edit?.changes) await applyWorkspaceEdit(action.edit.changes);
+  };
+
   return [
     autocompletion({ override: [completionSource], activateOnTyping: true }),
     hover,
@@ -257,6 +291,8 @@ export function lspExtensions(
       { key: "Shift-F12", run: (view) => (void findUsages(view), true) },
       { key: "Mod-Alt-l", run: (view) => (void formatDocument(view), true) },
       { key: "Alt-Enter", run: (view) => (void quickFix(view), true) },
+      { key: "Mod-Alt-v", run: (view) => (extractVariable(view), true) },
+      { key: "Mod-Alt-m", run: (view) => (void extractMethod(view), true) },
     ]),
     EditorView.domEventHandlers({
       mousedown(event, view) {
