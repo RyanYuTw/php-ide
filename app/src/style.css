@@ -17,32 +17,61 @@ body { background: var(--bg); color: var(--fg); }
 
 #app {
   display: grid;
-  grid-template-columns: 240px 1fr;
+  grid-template-columns: 44px 240px 1fr;
   grid-template-rows: 1fr 240px;
   grid-template-areas:
-    "sidebar main"
-    "sidebar terminal";
+    "activity sidebar main"
+    "activity sidebar terminal";
 }
 
 body.debugging #app {
-  grid-template-columns: 240px 1fr 300px;
+  grid-template-columns: 44px 240px 1fr 300px;
   grid-template-areas:
-    "sidebar main debug"
-    "sidebar terminal debug";
+    "activity sidebar main debug"
+    "activity sidebar terminal debug";
 }
 
 body.chat #app {
-  grid-template-columns: 240px 1fr 340px;
+  grid-template-columns: 44px 240px 1fr 340px;
   grid-template-areas:
-    "sidebar main chat"
-    "sidebar terminal chat";
+    "activity sidebar main chat"
+    "activity sidebar terminal chat";
 }
 
 body.debugging.chat #app {
-  grid-template-columns: 240px 1fr 300px 340px;
+  grid-template-columns: 44px 240px 1fr 300px 340px;
   grid-template-areas:
-    "sidebar main debug chat"
-    "sidebar terminal debug chat";
+    "activity sidebar main debug chat"
+    "activity sidebar terminal debug chat";
+}
+
+/* ── Activity Bar ───────────────────── */
+#activity-bar {
+  grid-area: activity;
+  background: var(--bg);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 8px;
+  gap: 4px;
+}
+.activity-btn {
+  width: 32px;
+  height: 32px;
+  background: transparent;
+  border: none;
+  border-left: 2px solid transparent;
+  color: var(--fg-dim);
+  font-size: 16px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+.activity-btn:hover { color: var(--fg); background: var(--bg-hover); }
+body.chat #chat-toggle.activity-btn {
+  color: var(--fg);
+  border-left-color: var(--accent);
+  background: var(--bg-hover);
 }
 
 /* ── 檔案樹 ─────────────────────────── */
@@ -55,17 +84,6 @@ body.debugging.chat #app {
   min-width: 0;
 }
 #sidebar-header { padding: 8px; border-bottom: 1px solid var(--border); display: flex; gap: 6px; }
-#chat-toggle {
-  flex: none;
-  width: 30px;
-  background: var(--bg-hover);
-  color: var(--fg);
-  border: none;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 13px;
-}
-#chat-toggle:hover { background: var(--accent); }
 #open-folder {
   flex: 1;
   padding: 5px 10px;
