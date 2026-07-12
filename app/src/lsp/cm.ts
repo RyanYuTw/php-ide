@@ -46,11 +46,25 @@ function cmOffset(doc: Text, pos: { line: number; character: number }): number {
   return Math.min(line.from + pos.character, line.to);
 }
 
+/** 游標所在的識別字（含 $），供 Find Usages 標題顯示。 */
+function wordAt(doc: Text, pos: number): string {
+  const line = doc.lineAt(pos);
+  const text = line.text;
+  const rel = pos - line.from;
+  const isWord = (c: string) => /[\w$]/.test(c);
+  let start = rel;
+  let end = rel;
+  while (start > 0 && isWord(text[start - 1])) start--;
+  while (end < text.length && isWord(text[end])) end++;
+  return text.slice(start, end);
+}
+
 export function lspExtensions(
   lsp: LspClient,
   path: string,
   openLocation: (target: OpenTarget) => void,
   applyWorkspaceEdit: (changes: WorkspaceChanges) => Promise<void>,
+  showUsages?: (word: string, locations: any[]) => void,
 ): Extension {
   const uri = pathToUri(path);
 
@@ -144,6 +158,18 @@ export function lspExtensions(
     if (edit?.changes) await applyWorkspaceEdit(edit.changes);
   };
 
+  const findUsages = async (view: EditorView): Promise<void> => {
+    if (!showUsages) return;
+    const head = view.state.selection.main.head;
+    const locs = await lsp.request<any[] | null>("textDocument/references", {
+      textDocument: { uri },
+      position: lspPos(view.state.doc, head),
+      context: { includeDeclaration: true },
+    });
+    if (!locs || locs.length === 0) return;
+    showUsages(wordAt(view.state.doc, head), locs);
+  };
+
   return [
     autocompletion({ override: [completionSource], activateOnTyping: true }),
     hover,
@@ -151,6 +177,7 @@ export function lspExtensions(
       { key: "F12", run: (view) => (void gotoDefinition(view, view.state.selection.main.head), true) },
       { key: "Mod-b", run: (view) => (void gotoDefinition(view, view.state.selection.main.head), true) },
       { key: "F2", run: (view) => (void rename(view), true) },
+      { key: "Shift-F12", run: (view) => (void findUsages(view), true) },
     ]),
     EditorView.domEventHandlers({
       mousedown(event, view) {

@@ -14,6 +14,7 @@ import { PluginManager } from "./plugins";
 import { QuickOpen } from "./quickopen";
 import { TextSearch } from "./search";
 import { Terminal } from "./terminal";
+import { UsagesPanel } from "./usages";
 import "./style.css";
 
 const lsp = new LspClient();
@@ -30,6 +31,8 @@ const chat = new ChatPanel();
 const quickOpen = new QuickOpen(editor, lsp);
 const textSearch = new TextSearch(editor);
 const gitPanel = new GitPanel(editor);
+const usagesPanel = new UsagesPanel(editor);
+editor.onFindUsages = (word, locations) => void usagesPanel.show(word, locations);
 new PluginManager();
 const statusLsp = document.getElementById("status-lsp")!;
 
@@ -40,6 +43,7 @@ async function openFolder(root: string): Promise<void> {
   await tree.load(root);
   quickOpen.setRoot(root);
   textSearch.setRoot(root);
+  usagesPanel.setRoot(root);
   void gitPanel.start(root).catch(() => {});
   void terminal.start(root).catch((e) => console.error("PTY 啟動失敗", e));
   void chat.start(root).catch((e) => console.error("Claude sidecar 啟動失敗", e));

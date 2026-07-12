@@ -259,6 +259,9 @@ export class Editor {
     for (const tab of this.tabs.values()) void this.refreshGitDiff(tab);
   }
 
+  /** Find Usages（Shift+F12）結果回呼，main.ts 接上 UsagesPanel。 */
+  onFindUsages: ((word: string, locations: any[]) => void) | null = null;
+
   private debugLineTab: Tab | null = null;
 
   /** 除錯中斷點：開檔、捲動並高亮該行（1-based）。 */
@@ -344,6 +347,7 @@ export class Editor {
           path,
           (target) => void this.open(target.path, target),
           (changes) => this.applyWorkspaceEdit(changes),
+          (word, locations) => this.onFindUsages?.(word, locations),
         ),
       );
     }
