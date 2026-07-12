@@ -177,6 +177,19 @@ def main():
     check("documentHighlight getName 僅限本檔兩處",
           len(highlights or []) == 2, str(highlights))
 
+    # 4f3. 重新排版：獨立虛擬檔，避免動到 Playground 影響後續位置測試
+    messy = "<?php\nclass Foo {\npublic function bar() {\nreturn 1;\n}\n}\n"
+    expected = "<?php\nclass Foo {\n    public function bar() {\n        return 1;\n    }\n}\n"
+    fmt_uri = (FIXTURES / "Format.php").as_uri()
+    lsp.send("textDocument/didOpen", {
+        "textDocument": {"uri": fmt_uri, "languageId": "php", "version": 1, "text": messy},
+    }, notification=True)
+    edits = lsp.send("textDocument/formatting",
+                     {"textDocument": {"uri": fmt_uri},
+                      "options": {"tabSize": 4, "insertSpaces": True}})
+    check("formatting 重新縮排巢狀區塊",
+          bool(edits) and edits[0]["newText"] == expected, str(edits))
+
     # 4g. 類別名補全 → 自動 use 導入（Repository 不在 use 清單）
     items = lsp.send("textDocument/completion",
                      {**doc, "position": pos(PLAYGROUND, "new Reposit", 11)})

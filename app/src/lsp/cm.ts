@@ -214,6 +214,21 @@ export function lspExtensions(
     showUsages(wordAt(view.state.doc, head), locs);
   };
 
+  const formatDocument = async (view: EditorView): Promise<void> => {
+    const edits = await lsp.request<LspTextEdit[] | null>("textDocument/formatting", {
+      textDocument: { uri },
+      options: { tabSize: 4, insertSpaces: true },
+    });
+    if (!edits || edits.length === 0) return;
+    view.dispatch({
+      changes: edits.map((e) => ({
+        from: cmOffset(view.state.doc, e.range.start),
+        to: cmOffset(view.state.doc, e.range.end),
+        insert: e.newText,
+      })),
+    });
+  };
+
   return [
     autocompletion({ override: [completionSource], activateOnTyping: true }),
     hover,
@@ -223,6 +238,7 @@ export function lspExtensions(
       { key: "Mod-b", run: (view) => (void gotoDefinition(view, view.state.selection.main.head), true) },
       { key: "F2", run: (view) => (void rename(view), true) },
       { key: "Shift-F12", run: (view) => (void findUsages(view), true) },
+      { key: "Mod-Alt-l", run: (view) => (void formatDocument(view), true) },
     ]),
     EditorView.domEventHandlers({
       mousedown(event, view) {

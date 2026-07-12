@@ -316,6 +316,7 @@ impl LanguageServer for Backend {
                 definition_provider: Some(OneOf::Left(true)),
                 references_provider: Some(OneOf::Left(true)),
                 document_highlight_provider: Some(OneOf::Left(true)),
+                document_formatting_provider: Some(OneOf::Left(true)),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 workspace_symbol_provider: Some(OneOf::Left(true)),
                 rename_provider: Some(OneOf::Right(RenameOptions {
@@ -481,6 +482,22 @@ impl LanguageServer for Backend {
             })
             .collect();
         Ok(Some(locations))
+    }
+
+    async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
+        let uri = params.text_document.uri;
+        let Some(src) = self.doc_text(&uri) else {
+            return Ok(None);
+        };
+        let formatted = indexer::reformat(&src);
+        if formatted == src {
+            return Ok(None);
+        }
+        let (el, ec) = analyze::position_at(&src, src.len());
+        Ok(Some(vec![TextEdit {
+            range: Range::new(Position::new(0, 0), Position::new(el, ec)),
+            new_text: formatted,
+        }]))
     }
 
     /// 同檔反白：只掃當前文件內容，不查整個索引（比 references 輕量）。
