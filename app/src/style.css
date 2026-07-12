@@ -70,11 +70,55 @@ body.debugging.chat #app {
 .activity-btn:hover { color: var(--fg); background: var(--bg-hover); }
 body.chat #chat-toggle.activity-btn,
 body.debugging #debug-toggle.activity-btn,
-#git-toggle.activity-btn.active {
+#git-toggle.activity-btn.active,
+#plugin-toggle.activity-btn.active {
   color: var(--fg);
   border-left-color: var(--accent);
   background: var(--bg-hover);
 }
+
+/* ── 外掛管理 ───────────────────────── */
+#plugins {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: none;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 12vh;
+  background: rgba(0, 0, 0, 0.35);
+}
+#plugins.show { display: flex; }
+#plugins .qo-box { padding: 12px; display: flex; flex-direction: column; gap: 8px; width: 480px; }
+.plugin-list { max-height: 55vh; display: flex; flex-direction: column; gap: 6px; }
+.plugin-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.plugin-info { min-width: 0; }
+.plugin-name { font-weight: 600; }
+.plugin-version { font-weight: 400; color: var(--fg-dim); font-size: 11px; }
+.plugin-desc { color: var(--fg-dim); font-size: 12px; margin-top: 2px; }
+.plugin-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.plugin-badge { font-size: 11px; padding: 2px 6px; border-radius: 10px; background: var(--bg-hover); color: var(--fg-dim); }
+.plugin-badge.enabled { color: #499c54; }
+.plugin-badge.disabled { color: var(--fg-dim); }
+.plugin-btn {
+  background: var(--bg-hover);
+  color: var(--fg);
+  border: none;
+  border-radius: 4px;
+  padding: 4px 10px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.plugin-btn:hover { background: var(--accent); color: #fff; }
+.plugin-btn.danger:hover { background: #c0392b; }
 
 /* ── 檔案樹 ─────────────────────────── */
 #sidebar {

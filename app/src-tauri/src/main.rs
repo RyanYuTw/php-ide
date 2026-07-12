@@ -3,6 +3,7 @@
 mod debug;
 mod git;
 mod lsp;
+mod plugins;
 mod pty;
 mod sidecar;
 
@@ -286,6 +287,11 @@ fn main() {
             git::git_status,
             git::git_diff_file,
             git::git_commit,
+            plugins::plugin_catalog,
+            plugins::plugin_installed,
+            plugins::plugin_install,
+            plugins::plugin_set_enabled,
+            plugins::plugin_remove,
             sidecar::claude_start,
             sidecar::claude_send,
         ])

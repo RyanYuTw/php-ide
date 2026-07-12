@@ -10,6 +10,7 @@ import { Editor } from "./editor";
 import { FileTree } from "./filetree";
 import { GitPanel } from "./git";
 import { LspClient } from "./lsp/client";
+import { PluginManager } from "./plugins";
 import { QuickOpen } from "./quickopen";
 import { TextSearch } from "./search";
 import { Terminal } from "./terminal";
@@ -29,6 +30,7 @@ const chat = new ChatPanel();
 const quickOpen = new QuickOpen(editor, lsp);
 const textSearch = new TextSearch(editor);
 const gitPanel = new GitPanel(editor);
+new PluginManager();
 const statusLsp = document.getElementById("status-lsp")!;
 
 // Xdebug 連入不需先開資料夾，app 啟動即監聽
