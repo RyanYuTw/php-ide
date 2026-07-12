@@ -96,11 +96,13 @@ body.phpunit.debugging.chat #app {
   border-radius: 4px;
 }
 .activity-btn:hover { color: var(--fg); background: var(--bg-hover); }
+.activity-btn-bottom { margin-top: auto; margin-bottom: 8px; }
 body.chat #chat-toggle.activity-btn,
 body.debugging #debug-toggle.activity-btn,
 body.phpunit #phpunit-toggle.activity-btn,
 #git-toggle.activity-btn.active,
-#plugin-toggle.activity-btn.active {
+#plugin-toggle.activity-btn.active,
+#settings-toggle.activity-btn.active {
   color: var(--fg);
   border-left-color: var(--accent);
   background: var(--bg-hover);
@@ -119,6 +121,38 @@ body.phpunit #phpunit-toggle.activity-btn,
 }
 #plugins.show { display: flex; }
 #plugins .qo-box { padding: 12px; display: flex; flex-direction: column; gap: 8px; width: 480px; }
+
+/* ── 設定 ───────────────────────────── */
+#settings {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: none;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 12vh;
+  background: rgba(0, 0, 0, 0.35);
+}
+#settings.show { display: flex; }
+#settings .qo-box { padding: 14px; display: flex; flex-direction: column; gap: 10px; width: 380px; }
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+.settings-row input[type="number"] {
+  width: 60px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-family: inherit;
+  font-size: 13px;
+}
+.settings-row input[type="checkbox"] { width: 16px; height: 16px; }
 .plugin-list { max-height: 55vh; display: flex; flex-direction: column; gap: 6px; }
 .plugin-item {
   display: flex;
@@ -233,7 +267,7 @@ body.phpunit #phpunit-toggle.activity-btn,
 .tab .dirty { color: var(--accent); }
 #editor { flex: 1; min-height: 0; overflow: hidden; }
 #editor .cm-editor { height: 100%; }
-#editor .cm-editor .cm-scroller { font-family: "JetBrains Mono", "SF Mono", Menlo, monospace; font-size: 13px; }
+#editor .cm-editor .cm-scroller { font-family: "JetBrains Mono", "SF Mono", Menlo, monospace; font-size: var(--editor-font-size, 13px); }
 #status-bar {
   flex: none;
   display: flex;

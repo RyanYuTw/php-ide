@@ -595,7 +595,12 @@ impl LanguageServer for Backend {
         let Some(src) = self.doc_text(&uri) else {
             return Ok(None);
         };
-        let formatted = indexer::reformat(&src);
+        let indent = if params.options.insert_spaces {
+            " ".repeat(params.options.tab_size.max(1) as usize)
+        } else {
+            "\t".to_string()
+        };
+        let formatted = indexer::reformat(&src, &indent);
         if formatted == src {
             return Ok(None);
         }

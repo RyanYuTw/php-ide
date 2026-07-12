@@ -6,10 +6,10 @@
 
 use tree_sitter::{Node, Parser};
 
-const INDENT: &str = "    ";
-
 /// 語法有錯誤就直接回傳原文，避免用不完整的樹亂縮排。
-pub fn reformat(src: &str) -> String {
+/// `indent` 是每一層縮排要重複的字串（例如 `"    "` 或 `"\t"`），由呼叫端依使用者
+/// 的編輯器設定決定。
+pub fn reformat(src: &str, indent: &str) -> String {
     let mut parser = Parser::new();
     if parser.set_language(&tree_sitter_php::LANGUAGE_PHP.into()).is_err() {
         return src.to_string();
@@ -47,7 +47,7 @@ pub fn reformat(src: &str) -> String {
         }
         let starts_close = matches!(content.as_bytes()[0], b'}' | b')' | b']');
         let line_depth = if starts_close { (depth - 1).max(0) } else { depth.max(0) };
-        out.push_str(&INDENT.repeat(line_depth as usize));
+        out.push_str(&indent.repeat(line_depth as usize));
         out.push_str(content);
         out.push_str(eol);
 
@@ -106,19 +106,19 @@ mod tests {
     fn reindents_misaligned_class_body() {
         let src = "<?php\nclass Foo {\npublic function bar() {\nreturn 1;\n}\n}\n";
         let expected = "<?php\nclass Foo {\n    public function bar() {\n        return 1;\n    }\n}\n";
-        assert_eq!(reformat(src), expected);
+        assert_eq!(reformat(src, "    "), expected);
     }
 
     #[test]
     fn idempotent_on_already_formatted_code() {
         let src = "<?php\nclass Foo\n{\n    public function bar(): int\n    {\n        return 1;\n    }\n}\n";
-        assert_eq!(reformat(src), src);
+        assert_eq!(reformat(src, "    "), src);
     }
 
     #[test]
     fn leaves_braces_inside_strings_untouched() {
         let src = "<?php\nfunction f() {\n$x = \"a{b}c\";\nreturn $x;\n}\n";
-        let out = reformat(src);
+        let out = reformat(src, "    ");
         assert!(out.contains("\"a{b}c\""), "{out}");
         assert_eq!(out, "<?php\nfunction f() {\n    $x = \"a{b}c\";\n    return $x;\n}\n");
     }
@@ -126,20 +126,33 @@ mod tests {
     #[test]
     fn leaves_heredoc_body_untouched() {
         let src = "<?php\nfunction f() {\n$x = <<<EOT\nline one\n   line two\nEOT;\nreturn $x;\n}\n";
-        let out = reformat(src);
+        let out = reformat(src, "    ");
         assert!(out.contains("line one\n   line two\n"), "{out}");
     }
 
     #[test]
     fn returns_source_unchanged_on_syntax_error() {
         let src = "<?php\nfunction f( {\n";
-        assert_eq!(reformat(src), src);
+        assert_eq!(reformat(src, "    "), src);
     }
 
     #[test]
     fn dedents_closing_brace_before_else() {
         let src = "<?php\nif (true) {\necho 1;\n} else {\necho 2;\n}\n";
-        let out = reformat(src);
+        let out = reformat(src, "    ");
         assert_eq!(out, "<?php\nif (true) {\n    echo 1;\n} else {\n    echo 2;\n}\n");
+    }
+
+    #[test]
+    fn respects_custom_indent_unit() {
+        let src = "<?php\nclass Foo {\npublic function bar() {\nreturn 1;\n}\n}\n";
+        assert_eq!(
+            reformat(src, "  "),
+            "<?php\nclass Foo {\n  public function bar() {\n    return 1;\n  }\n}\n"
+        );
+        assert_eq!(
+            reformat(src, "\t"),
+            "<?php\nclass Foo {\n\tpublic function bar() {\n\t\treturn 1;\n\t}\n}\n"
+        );
     }
 }

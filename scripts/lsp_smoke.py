@@ -190,6 +190,14 @@ def main():
     check("formatting 重新縮排巢狀區塊",
           bool(edits) and edits[0]["newText"] == expected, str(edits))
 
+    # 4f3b. 重新排版：Settings 面板可調縮排寬度，確認 options.tabSize 真的有傳到底層
+    expected_tab2 = "<?php\nclass Foo {\n  public function bar() {\n    return 1;\n  }\n}\n"
+    edits = lsp.send("textDocument/formatting",
+                     {"textDocument": {"uri": fmt_uri},
+                      "options": {"tabSize": 2, "insertSpaces": True}})
+    check("formatting 尊重 options.tabSize=2",
+          bool(edits) and edits[0]["newText"] == expected_tab2, str(edits))
+
     # 4f4. Code Action：引用未 import 的 Repository，建議補 use
     ca_src = ("<?php\n\nnamespace App\\Http;\n\nclass NeedsRepo\n{\n"
               "    public function f(): Repository {}\n}\n")

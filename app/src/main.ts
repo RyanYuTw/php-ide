@@ -14,6 +14,7 @@ import { PhpUnitPanel } from "./phpunit";
 import { PluginManager } from "./plugins";
 import { QuickOpen } from "./quickopen";
 import { TextSearch } from "./search";
+import { SettingsPanel } from "./settings";
 import { Terminal } from "./terminal";
 import { UsagesPanel } from "./usages";
 import "./style.css";
@@ -36,6 +37,7 @@ const usagesPanel = new UsagesPanel(editor);
 editor.onFindUsages = (word, locations) => void usagesPanel.show(word, locations);
 new PluginManager();
 const phpunitPanel = new PhpUnitPanel(editor);
+new SettingsPanel();
 const statusLsp = document.getElementById("status-lsp")!;
 
 // Xdebug 連入不需先開資料夾，app 啟動即監聽

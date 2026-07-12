@@ -16,6 +16,7 @@ import {
 } from "@codemirror/view";
 
 import { LspClient, pathToUri, uriToPath } from "./client";
+import { getSettings } from "../settings";
 
 export interface OpenTarget {
   path: string;
@@ -220,9 +221,10 @@ export function lspExtensions(
   };
 
   const formatDocument = async (view: EditorView): Promise<void> => {
+    const s = getSettings();
     const edits = await lsp.request<LspTextEdit[] | null>("textDocument/formatting", {
       textDocument: { uri },
-      options: { tabSize: 4, insertSpaces: true },
+      options: { tabSize: s.tabSize, insertSpaces: s.insertSpaces },
     });
     if (!edits || edits.length === 0) return;
     view.dispatch({

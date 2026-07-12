@@ -20,14 +20,16 @@ import { invoke } from "@tauri-apps/api/core";
 
 import { breakpoints } from "./breakpoints";
 
-import { LspClient, uriToPath } from "./lsp/client";
+import { LspClient, pathToUri, uriToPath } from "./lsp/client";
 import {
   lspExtensions,
   cmOffset,
   type LspRange,
+  type LspTextEdit,
   type OpenTarget,
   type WorkspaceChanges,
 } from "./lsp/cm";
+import { getSettings } from "./settings";
 
 interface PublishDiagnosticsParams {
   uri: string;
@@ -218,12 +220,32 @@ export class Editor {
 
   private async saveTab(tab: Tab): Promise<void> {
     if (!tab.dirty) return;
+    if (getSettings().formatOnSave && tab.path.endsWith(".php") && this.lsp.ready) {
+      await this.formatBeforeSave(tab);
+    }
     await invoke("write_file", { path: tab.path, content: tab.view.state.doc.toString() });
     tab.dirty = false;
     this.renderTabLabel(tab);
     this.syncDirty();
     void this.refreshGitDiff(tab);
     this.onSaved?.(tab.path);
+  }
+
+  /** 設定面板「存檔時自動 Reformat Code」開啟時，存檔前先套用格式化。 */
+  private async formatBeforeSave(tab: Tab): Promise<void> {
+    const s = getSettings();
+    const edits = await this.lsp.request<LspTextEdit[] | null>("textDocument/formatting", {
+      textDocument: { uri: pathToUri(tab.path) },
+      options: { tabSize: s.tabSize, insertSpaces: s.insertSpaces },
+    });
+    if (!edits || edits.length === 0) return;
+    tab.view.dispatch({
+      changes: edits.map((e) => ({
+        from: cmOffset(tab.view.state.doc, e.range.start),
+        to: cmOffset(tab.view.state.doc, e.range.end),
+        insert: e.newText,
+      })),
+    });
   }
 
   /** Cmd+Shift+S：所有 dirty 分頁一次存檔。 */
@@ -326,7 +348,7 @@ export class Editor {
       history(),
       bracketMatching(),
       highlightSelectionMatches(),
-      indentUnit.of("    "),
+      indentUnit.of(" ".repeat(getSettings().tabSize)),
       keymap.of([
         { key: "Mod-s", run: () => (void this.save(), true) },
         indentWithTab,
