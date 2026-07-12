@@ -208,13 +208,30 @@ export class Editor {
   }
 
   async save(): Promise<void> {
-    const tab = this.active;
-    if (!tab || !tab.dirty) return;
+    if (this.active) await this.saveTab(this.active);
+  }
+
+  private async saveTab(tab: Tab): Promise<void> {
+    if (!tab.dirty) return;
     await invoke("write_file", { path: tab.path, content: tab.view.state.doc.toString() });
     tab.dirty = false;
     this.renderTabLabel(tab);
+    this.syncDirty();
     void this.refreshGitDiff(tab);
     this.onSaved?.(tab.path);
+  }
+
+  /** Cmd+Shift+S：所有 dirty 分頁一次存檔。 */
+  async saveAll(): Promise<void> {
+    for (const tab of this.tabs.values()) await this.saveTab(tab);
+  }
+
+  /** Cmd+W：關閉目前分頁，dirty 先確認。 */
+  closeActive(): void {
+    const tab = this.active;
+    if (!tab) return;
+    if (tab.dirty && !confirm(`${tab.path.split("/").pop()} 有未儲存的變更，確定關閉？`)) return;
+    this.close(tab);
   }
 
   /** 存檔後回呼（Git 面板刷新狀態用）。 */
@@ -314,6 +331,7 @@ export class Editor {
         if (update.docChanged && !tab.dirty) {
           tab.dirty = true;
           this.renderTabLabel(tab);
+          this.syncDirty();
         }
       }),
     ];
@@ -366,6 +384,7 @@ export class Editor {
     this.tabs.delete(tab.path);
     tab.el.remove();
     tab.view.destroy();
+    this.syncDirty();
     if (this.lsp.ready && tab.path.endsWith(".php")) this.lsp.didClose(tab.path);
     if (this.active === tab) {
       const next = [...this.tabs.values()].pop();
@@ -376,6 +395,16 @@ export class Editor {
         this.statusEl.textContent = "";
       }
     }
+  }
+
+  /** 未存檔狀態回報給 Rust，關窗防護用；狀態沒變就不打 IPC。 */
+  private lastDirty = false;
+
+  private syncDirty(): void {
+    const dirty = [...this.tabs.values()].some((t) => t.dirty);
+    if (dirty === this.lastDirty) return;
+    this.lastDirty = dirty;
+    void invoke("set_dirty", { dirty }).catch(() => {});
   }
 
   private showPlaceholder(): void {

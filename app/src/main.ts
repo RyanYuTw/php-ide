@@ -1,4 +1,6 @@
 // 三面板組裝：檔案樹 + 編輯器 + 終端機，開資料夾即啟動 LSP 與 shell。
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 import { ChatPanel } from "./chat";
@@ -48,6 +50,13 @@ async function openFolder(root: string): Promise<void> {
     console.error("LSP 啟動失敗", e);
   }
 }
+
+// 自訂選單事件（Cmd+W / Cmd+Shift+S）與 dirty 關窗確認
+void listen("menu-close-tab", () => editor.closeActive());
+void listen("menu-save-all", () => void editor.saveAll());
+void listen("confirm-close", () => {
+  if (confirm("有未儲存的變更，確定關閉視窗？")) void invoke("force_close");
+});
 
 document.getElementById("open-folder")!.addEventListener("click", async () => {
   const dir = await openDialog({ directory: true, title: "開啟 PHP 專案" });

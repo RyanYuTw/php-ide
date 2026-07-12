@@ -6,7 +6,28 @@ mod lsp;
 mod pty;
 mod sidecar;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::Serialize;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::{Emitter, Manager};
+
+/// 前端回報的未存檔狀態，關窗防護用。
+#[derive(Default)]
+struct UiState {
+    dirty: AtomicBool,
+}
+
+#[tauri::command]
+fn set_dirty(state: tauri::State<'_, UiState>, dirty: bool) {
+    state.dirty.store(dirty, Ordering::Relaxed);
+}
+
+/// 使用者確認放棄未存檔變更後強制關窗。
+#[tauri::command]
+fn force_close(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.destroy().map_err(|e| e.to_string())
+}
 
 #[derive(Serialize)]
 struct DirEntry {
@@ -181,11 +202,70 @@ mod tests {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let handle = app.handle();
+            // macOS 的 Cmd+W 是原生選單 Close Window，webview 攔不到；
+            // 自訂選單把 Cmd+W 改成「關閉分頁」事件發給前端。
+            let app_menu = Submenu::new(
+                handle,
+                "open-phpstorm",
+                true,
+            )?;
+            app_menu.append_items(&[
+                &PredefinedMenuItem::about(handle, None, None)?,
+                &PredefinedMenuItem::separator(handle)?,
+                &PredefinedMenuItem::hide(handle, None)?,
+                &PredefinedMenuItem::hide_others(handle, None)?,
+                &PredefinedMenuItem::show_all(handle, None)?,
+                &PredefinedMenuItem::separator(handle)?,
+                &PredefinedMenuItem::quit(handle, None)?,
+            ])?;
+            let file_menu = Submenu::new(handle, "檔案", true)?;
+            file_menu.append_items(&[
+                &MenuItem::with_id(handle, "close-tab", "關閉分頁", true, Some("CmdOrCtrl+W"))?,
+                &MenuItem::with_id(handle, "save-all", "全部儲存", true, Some("CmdOrCtrl+Shift+S"))?,
+            ])?;
+            // 編輯選單的 predefined 項目是 webview 剪貼簿快捷鍵能動的前提
+            let edit_menu = Submenu::new(handle, "編輯", true)?;
+            edit_menu.append_items(&[
+                &PredefinedMenuItem::undo(handle, None)?,
+                &PredefinedMenuItem::redo(handle, None)?,
+                &PredefinedMenuItem::separator(handle)?,
+                &PredefinedMenuItem::cut(handle, None)?,
+                &PredefinedMenuItem::copy(handle, None)?,
+                &PredefinedMenuItem::paste(handle, None)?,
+                &PredefinedMenuItem::select_all(handle, None)?,
+            ])?;
+            let menu = Menu::with_items(handle, &[&app_menu, &file_menu, &edit_menu])?;
+            app.set_menu(menu)?;
+            app.on_menu_event(|app, event| match event.id().as_ref() {
+                "close-tab" => {
+                    let _ = app.emit("menu-close-tab", ());
+                }
+                "save-all" => {
+                    let _ = app.emit("menu-save-all", ());
+                }
+                _ => {}
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<UiState>();
+                if state.dirty.load(Ordering::Relaxed) {
+                    api.prevent_close();
+                    let _ = window.emit("confirm-close", ());
+                }
+            }
+        })
+        .manage(UiState::default())
         .manage(lsp::LspState::default())
         .manage(pty::PtyState::default())
         .manage(debug::DbgState::default())
         .manage(sidecar::SidecarState::default())
         .invoke_handler(tauri::generate_handler![
+            set_dirty,
+            force_close,
             list_dir,
             list_files,
             search_text,
