@@ -187,6 +187,11 @@ export class Editor {
     tab.view.dispatch(setDiagnostics(tab.view.state, diags));
   }
 
+  /** 目前作用中分頁的路徑（PHPUnit「執行目前檔案」等功能用）。 */
+  get activePath(): string | null {
+    return this.active?.path ?? null;
+  }
+
   async open(path: string, target?: OpenTarget): Promise<void> {
     let tab = this.tabs.get(path);
     if (!tab) {

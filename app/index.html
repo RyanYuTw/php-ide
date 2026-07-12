@@ -11,6 +11,7 @@
         <button id="git-toggle" class="activity-btn" title="Git">⎇</button>
         <button id="debug-toggle" class="activity-btn" title="除錯">🐞</button>
         <button id="plugin-toggle" class="activity-btn" title="外掛">🧩</button>
+        <button id="phpunit-toggle" class="activity-btn" title="PHPUnit">🧪</button>
         <button id="chat-toggle" class="activity-btn" title="Claude 助手">✳</button>
       </nav>
       <aside id="sidebar">
@@ -40,6 +41,18 @@
         <div id="debug-stack"></div>
         <div class="debug-section-title">變數</div>
         <div id="debug-vars"></div>
+      </aside>
+      <aside id="phpunit-panel">
+        <div id="phpunit-toolbar">
+          <button id="phpunit-run" title="執行全部測試">▶ 全部</button>
+          <button id="phpunit-run-file" title="執行目前檔案">▶ 目前檔案</button>
+          <button id="phpunit-stop" title="停止" disabled>⏹</button>
+        </div>
+        <div id="phpunit-summary">尚未執行測試</div>
+        <div class="debug-section-title">測試結果</div>
+        <div id="phpunit-tree"></div>
+        <div class="debug-section-title">輸出</div>
+        <pre id="phpunit-log"></pre>
       </aside>
       <aside id="chat-panel">
         <div id="chat-header"><span>Claude</span><span id="chat-model"></span><button id="chat-new" title="開新對話">新對話</button></div>

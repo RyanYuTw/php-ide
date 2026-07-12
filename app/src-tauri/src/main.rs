@@ -3,6 +3,7 @@
 mod debug;
 mod git;
 mod lsp;
+mod phpunit;
 mod plugins;
 mod pty;
 mod sidecar;
@@ -264,6 +265,7 @@ fn main() {
         .manage(pty::PtyState::default())
         .manage(debug::DbgState::default())
         .manage(sidecar::SidecarState::default())
+        .manage(phpunit::PhpUnitState::default())
         .invoke_handler(tauri::generate_handler![
             set_dirty,
             force_close,
@@ -294,6 +296,8 @@ fn main() {
             plugins::plugin_remove,
             sidecar::claude_start,
             sidecar::claude_send,
+            phpunit::phpunit_run,
+            phpunit::phpunit_stop,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 啟動失敗");
