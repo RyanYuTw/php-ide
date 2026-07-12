@@ -137,6 +137,7 @@ impl Index {
                 .iter()
                 .chain(info.traits.iter())
                 .chain(info.interfaces.iter())
+                .chain(info.mixins.iter())
             {
                 let key = parent.to_lowercase();
                 if seen.contains(&key) || seen.len() > 32 {

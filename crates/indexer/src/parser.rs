@@ -104,6 +104,73 @@ mod syntax_error_tests {
     }
 }
 
+#[cfg(test)]
+mod docblock_tests {
+    use super::*;
+
+    const FACADE: &str = r#"<?php
+
+namespace Acme\Facades;
+
+use Acme\Routing\Router;
+
+/**
+ * 假的 Facade。
+ *
+ * @method static Router get(string $uri, callable $action)
+ * @method void flush()
+ * @method static array<int, string> generics()
+ * @mixin \Acme\Routing\Router
+ */
+class Route
+{
+    public static function __callStatic(string $method, array $args): mixed
+    {
+        return null;
+    }
+}
+"#;
+
+    #[test]
+    fn method_annotations_become_symbols() {
+        let data = parse_file(FACADE);
+        let get = data
+            .symbols
+            .iter()
+            .find(|s| s.fqn == "Acme\\Facades\\Route::get")
+            .expect("@method get 應成為符號");
+        assert_eq!(get.kind, SymbolKind::Method);
+        assert_eq!(get.type_hint.as_deref(), Some("Acme\\Routing\\Router"));
+        assert_eq!(get.line, 9); // 跳轉落在註解行
+        let flush = data
+            .symbols
+            .iter()
+            .find(|s| s.fqn == "Acme\\Facades\\Route::flush")
+            .expect("非 static 的 @method 也要進索引");
+        assert_eq!(flush.type_hint, None); // void 純量不記錄
+        let generics = data
+            .symbols
+            .iter()
+            .find(|s| s.fqn == "Acme\\Facades\\Route::generics")
+            .expect("泛型回傳型別的 @method 仍要進索引");
+        assert_eq!(generics.type_hint, None); // 泛型註記解析不了，保守略過
+    }
+
+    #[test]
+    fn mixin_recorded_as_inheritance_source() {
+        let data = parse_file(FACADE);
+        assert_eq!(data.classes[0].mixins, vec!["Acme\\Routing\\Router"]);
+    }
+
+    #[test]
+    fn plain_comment_or_no_docblock_yields_nothing() {
+        let src = "<?php\n// @method static Foo bar()\nclass A {}\nclass B {}\n";
+        let data = parse_file(src);
+        assert!(data.symbols.iter().all(|s| !s.fqn.contains("::bar")));
+        assert!(data.classes.iter().all(|c| c.mixins.is_empty()));
+    }
+}
+
 fn collect_errors(node: Node, out: &mut Vec<SyntaxError>) {
     if out.len() >= 100 {
         return; // 壞掉的大檔別刷爆
@@ -163,7 +230,9 @@ fn collect(node: Node, src: &[u8], ctx: &mut Ctx, container: Option<&str>, out: 
                 let fqn = join_ns(&ctx.ns, &name);
                 out.symbols
                     .push(make_symbol(kind, name, fqn.clone(), child, None));
-                out.classes.push(class_info(child, src, ctx, &fqn));
+                let mut info = class_info(child, src, ctx, &fqn);
+                collect_docblock(child, src, ctx, &fqn, &mut info, out);
+                out.classes.push(info);
                 if let Some(body) = child.child_by_field_name("body") {
                     collect(body, src, ctx, Some(&fqn), out);
                 }
@@ -276,6 +345,77 @@ fn class_info(node: Node, src: &[u8], ctx: &Ctx, fqn: &str) -> ClassInfo {
         }
     }
     info
+}
+
+/// 類別前的 docblock：`@method [static] [型別] 名稱(...)` 宣告成合成方法符號
+/// （Laravel Facade 的 `@method static Router get(...)` 即由此進索引，跳轉會落在
+/// 註解行），`@mixin ClassName` 併入 ClassInfo 視同繼承來源。
+fn collect_docblock(
+    node: Node,
+    src: &[u8],
+    ctx: &Ctx,
+    fqn: &str,
+    info: &mut ClassInfo,
+    out: &mut FileData,
+) {
+    let Some(comment) = node.prev_named_sibling().filter(|n| n.kind() == "comment") else {
+        return;
+    };
+    let text = node_text(comment, src);
+    if !text.starts_with("/**") {
+        return;
+    }
+    let start = comment.start_position();
+    for (line_idx, line) in text.lines().enumerate() {
+        let trimmed = line.trim_start().trim_start_matches('*').trim_start();
+        if let Some(rest) = tag_rest(trimmed, "@method") {
+            let Some((sig, _)) = rest.split_once('(') else {
+                continue;
+            };
+            let mut tokens: Vec<&str> = sig.split_whitespace().collect();
+            let Some(name) = tokens.pop().filter(|n| is_identifier(n)) else {
+                continue;
+            };
+            // name 之前、"static" 以外的最後一個 token 是回傳型別（可能沒有）
+            let hint = tokens
+                .iter()
+                .rev()
+                .find(|t| **t != "static" && is_type_like(t))
+                .and_then(|raw| resolve_type_hint(raw, &ctx.ns, &ctx.uses));
+            let column = line.find("@method").unwrap_or(0)
+                + if line_idx == 0 { start.column } else { 0 };
+            out.symbols.push(Symbol {
+                name: name.to_string(),
+                fqn: format!("{fqn}::{name}"),
+                kind: SymbolKind::Method,
+                line: (start.row + line_idx) as u32,
+                column: column as u32,
+                type_hint: hint,
+            });
+        } else if let Some(rest) = tag_rest(trimmed, "@mixin") {
+            if let Some(class) = rest.split_whitespace().next().filter(|c| is_type_like(c)) {
+                info.mixins.push(ctx.resolve(class));
+            }
+        }
+    }
+}
+
+/// docblock 行是否以 `tag` 開頭（後面必須是空白，避免 `@methodX` 誤中）。
+fn tag_rest<'a>(line: &'a str, tag: &str) -> Option<&'a str> {
+    line.strip_prefix(tag)
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .map(str::trim_start)
+}
+
+fn is_identifier(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// 型別 token 的保守判斷：排除泛型註記（`array<int, string>`）等解析不了的形式。
+fn is_type_like(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '\\' | '?' | '|' | '&'))
 }
 
 fn make_symbol(

@@ -221,9 +221,12 @@ impl Backend {
                 _ => hint,
             }
         } else if first.is_call {
-            // 全域函式呼叫的回傳型別
+            // 函式呼叫的回傳型別；未限定名稱找不到時退回全域（PHP 語意）
             let fqn = analyze::resolve_class(&first.name, &scope.namespace, &uses);
-            let hits = self.index.find_by_fqn(&fqn);
+            let mut hits = self.index.find_by_fqn(&fqn);
+            if hits.is_empty() {
+                hits = self.index.find_by_fqn(&first.name);
+            }
             let hint = hits.iter().find_map(|(_, s)| s.type_hint.clone())?;
             self.concrete_type(hint, &fqn)?
         } else {

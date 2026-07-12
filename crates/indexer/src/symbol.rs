@@ -55,6 +55,8 @@ pub struct ClassInfo {
     pub interfaces: Vec<String>,
     /// use TraitName;
     pub traits: Vec<String>,
+    /// docblock `@mixin ClassName`（Laravel Facade 常用），視同繼承來源
+    pub mixins: Vec<String>,
 }
 
 /// 單一檔案的解析結果。

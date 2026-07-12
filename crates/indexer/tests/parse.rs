@@ -11,7 +11,7 @@ fn indexes_all_fixture_symbols() {
     let index = Index::new();
     let stats = index.index_dir(&fixtures_dir());
     assert_eq!(stats.errors, 0);
-    assert_eq!(stats.files, 10);
+    assert_eq!(stats.files, 13);
 
     let assert_one = |query: &str, kind: SymbolKind, fqn: &str| {
         let hits = index.query(query);
@@ -44,6 +44,9 @@ fn indexes_all_fixture_symbols() {
 
     // vendor/ 內的 Composer 套件類別（不遵循 .gitignore，必須進索引）
     assert_one("Model", SymbolKind::Class, "Acme\\Orm\\Model");
+    // Facade 的 @method 註解成為合成符號、vendor 全域 helper 函式
+    assert_one("get", SymbolKind::Method, "Acme\\Support\\Facades\\Route::get");
+    assert_one("config", SymbolKind::Function, "config");
     assert_one(
         "getAttribute",
         SymbolKind::Method,
@@ -79,6 +82,13 @@ fn tracks_inheritance_and_type_hints() {
     let post_names: Vec<&str> = post_members.iter().map(|(_, s)| s.name.as_str()).collect();
     assert!(post_names.contains(&"persist"), "{post_names:?}");
     assert!(post_names.contains(&"getAttribute"), "{post_names:?}");
+
+    // @mixin 視同繼承來源：Facade 補全拿得到底層 Router 的真實方法
+    let facade = index.class_info("Acme\\Support\\Facades\\Route").unwrap();
+    assert_eq!(facade.mixins, vec!["Acme\\Routing\\Router"]);
+    let facade_members = index.members_of_inherited("Acme\\Support\\Facades\\Route");
+    let facade_names: Vec<&str> = facade_members.iter().map(|(_, s)| s.name.as_str()).collect();
+    assert!(facade_names.contains(&"name"), "{facade_names:?}");
 
     // 含繼承的成員：User 拿得到 save()（BaseModel）與 generateUuid()（trait）
     let members = index.members_of_inherited("App\\Models\\User");

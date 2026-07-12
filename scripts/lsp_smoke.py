@@ -79,6 +79,15 @@ class Lsp:
             if msg.get("id") == msg_id and "method" not in msg:
                 return msg.get("result")
 
+    def wait_diagnostics(self, uri, attempts=40):
+        """診斷是伺服器主動推播、可能晚於一般回應；用 no-op round-trip 輪詢到收到為止。"""
+        for _ in range(attempts):
+            if uri in self.diagnostics:
+                return self.diagnostics[uri]
+            time.sleep(0.05)
+            self.send("workspace/symbol", {"query": "__flush_diagnostics__"})
+        return self.diagnostics.get(uri, [])
+
 
 def pos(text, needle, delta=0):
     """把子字串位置轉成 LSP Position（needle 起點 + delta）。"""
@@ -264,8 +273,7 @@ def main():
     lsp.send("textDocument/didOpen", {
         "textDocument": {"uri": insp_uri, "languageId": "php", "version": 1, "text": insp_src},
     }, notification=True)
-    lsp.send("workspace/symbol", {"query": "__flush_diagnostics__"})  # 逼一次 round-trip收下 notification
-    messages = [d["message"] for d in lsp.diagnostics.get(insp_uri, [])]
+    messages = [d["message"] for d in lsp.wait_diagnostics(insp_uri)]
     check("inspections 偵測未使用變數 $unused", any("$unused" in m for m in messages), str(messages))
     check("inspections 偵測 User 沒有 noSuchMethod",
           any("noSuchMethod" in m for m in messages), str(messages))
@@ -297,12 +305,45 @@ def main():
     labels = {i["label"] for i in (items or [])}
     check("completion $p-> 含 vendor 繼承成員與自身方法",
           {"getAttribute", "persist", "title"} <= labels, str(labels))
-    lsp.send("workspace/symbol", {"query": "__flush_diagnostics__"})
-    messages = [d["message"] for d in lsp.diagnostics.get(vend_uri, [])]
+    messages = [d["message"] for d in lsp.wait_diagnostics(vend_uri)]
     check("inspections 偵測 Post（含 vendor 祖先）沒有 notThere",
           any("notThere" in m for m in messages), str(messages))
     check("inspections 不誤報 vendor 繼承的 persist",
           not any("persist" in m for m in messages), str(messages))
+
+    # 4f8. Facade / Helper：@method 註解補全與跳轉、@mixin 底層方法、
+    # vendor 全域 helper 函式的回傳型別鏈
+    fac_src = ("<?php\n\nnamespace App\\Http;\n\nuse Acme\\Support\\Facades\\Route;\n\n"
+               "class Routes\n{\n"
+               "    public function map(): void\n    {\n"
+               "        Route::get('/u', fn () => 1);\n"
+               "        config('app.name');\n"
+               "        router()->name('home');\n"
+               "    }\n}\n")
+    fac_uri = (FIXTURES / "FacadeUse.php").as_uri()
+    lsp.send("textDocument/didOpen", {
+        "textDocument": {"uri": fac_uri, "languageId": "php", "version": 1, "text": fac_src},
+    }, notification=True)
+    fdoc = {"textDocument": {"uri": fac_uri}}
+    items = lsp.send("textDocument/completion",
+                     {**fdoc, "position": pos(fac_src, "Route::get", 7)})
+    labels = {i["label"] for i in (items or [])}
+    check("completion Route:: 含 @method 註解方法", {"get", "post"} <= labels, str(labels))
+    check("completion Route:: 含 @mixin 底層方法 name", "name" in labels, str(labels))
+    locs = lsp.send("textDocument/definition",
+                    {**fdoc, "position": pos(fac_src, "Route::get", 7)})
+    fac_locs = [(l["uri"].split("/")[-1], l["range"]["start"]["line"]) for l in (locs or [])]
+    check("definition Route::get → Facade 檔的 @method 註解行",
+          ("Route.php", 10) in fac_locs, str(fac_locs))
+    locs = lsp.send("textDocument/definition",
+                    {**fdoc, "position": pos(fac_src, "config")})
+    fac_files = [l["uri"] for l in (locs or [])]
+    check("definition config() → vendor helpers.php",
+          any("/vendor/" in u and u.endswith("helpers.php") for u in fac_files), str(fac_files))
+    items = lsp.send("textDocument/completion",
+                     {**fdoc, "position": pos(fac_src, "router()->name", 10)})
+    labels = {i["label"] for i in (items or [])}
+    check("completion router()-> 由 helper 回傳型別推導", {"name", "get"} <= labels, str(labels))
 
     # 4g. 類別名補全 → 自動 use 導入（Repository 不在 use 清單）
     items = lsp.send("textDocument/completion",
