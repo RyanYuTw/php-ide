@@ -11,7 +11,7 @@ fn indexes_all_fixture_symbols() {
     let index = Index::new();
     let stats = index.index_dir(&fixtures_dir());
     assert_eq!(stats.errors, 0);
-    assert_eq!(stats.files, 7);
+    assert_eq!(stats.files, 10);
 
     let assert_one = |query: &str, kind: SymbolKind, fqn: &str| {
         let hits = index.query(query);
@@ -42,6 +42,14 @@ fn indexes_all_fixture_symbols() {
     assert_one("str_slugify", SymbolKind::Function, "str_slugify");
     assert_one("APP_VERSION", SymbolKind::Constant, "APP_VERSION");
 
+    // vendor/ 內的 Composer 套件類別（不遵循 .gitignore，必須進索引）
+    assert_one("Model", SymbolKind::Class, "Acme\\Orm\\Model");
+    assert_one(
+        "getAttribute",
+        SymbolKind::Method,
+        "Acme\\Orm\\Model::getAttribute",
+    );
+
     // 括號式多 namespace
     assert_one("Invoice", SymbolKind::Class, "Legacy\\Billing\\Invoice");
     assert_one("Parcel", SymbolKind::Class, "Legacy\\Shipping\\Parcel");
@@ -63,6 +71,14 @@ fn tracks_inheritance_and_type_hints() {
     let ancestors = index.ancestors("App\\Models\\User");
     assert!(ancestors.contains(&"App\\Models\\BaseModel".to_string()));
     assert!(ancestors.contains(&"App\\Concerns\\HasUuid".to_string()));
+
+    // 跨 vendor 邊界的繼承鏈：Post extends Acme\Orm\Model（fixtures/vendor/）
+    let post = index.class_info("App\\Models\\Post").unwrap();
+    assert_eq!(post.parents, vec!["Acme\\Orm\\Model"]);
+    let post_members = index.members_of_inherited("App\\Models\\Post");
+    let post_names: Vec<&str> = post_members.iter().map(|(_, s)| s.name.as_str()).collect();
+    assert!(post_names.contains(&"persist"), "{post_names:?}");
+    assert!(post_names.contains(&"getAttribute"), "{post_names:?}");
 
     // 含繼承的成員：User 拿得到 save()（BaseModel）與 generateUuid()（trait）
     let members = index.members_of_inherited("App\\Models\\User");

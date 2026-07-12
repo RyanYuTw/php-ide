@@ -272,6 +272,38 @@ def main():
     check("inspections 不誤報真實存在的 getName",
           not any("getName" in m for m in messages), str(messages))
 
+    # 4f7. vendor/ 索引：專案類別繼承 Composer 套件（fixtures/vendor/）的基底類別，
+    # 跳轉／補全／Inspections 都要跨 vendor 邊界正確運作
+    vend_src = ("<?php\n\nnamespace App\\Http;\n\nuse App\\Models\\Post;\n\n"
+                "class PostController\n{\n"
+                "    public function show(): void\n    {\n"
+                "        $p = new Post();\n"
+                "        $p->persist();\n"
+                "        $p->notThere();\n"
+                "    }\n}\n")
+    vend_uri = (FIXTURES / "VendorUse.php").as_uri()
+    lsp.send("textDocument/didOpen", {
+        "textDocument": {"uri": vend_uri, "languageId": "php", "version": 1, "text": vend_src},
+    }, notification=True)
+    vdoc = {"textDocument": {"uri": vend_uri}}
+    locs = lsp.send("textDocument/definition",
+                    {**vdoc, "position": pos(vend_src, "persist")})
+    vend_files = [l["uri"] for l in (locs or [])]
+    check("definition $p->persist → vendor/.../Model.php",
+          any("/vendor/" in u and u.endswith("Model.php") for u in vend_files),
+          str(vend_files))
+    items = lsp.send("textDocument/completion",
+                     {**vdoc, "position": pos(vend_src, "$p->persist", 4)})
+    labels = {i["label"] for i in (items or [])}
+    check("completion $p-> 含 vendor 繼承成員與自身方法",
+          {"getAttribute", "persist", "title"} <= labels, str(labels))
+    lsp.send("workspace/symbol", {"query": "__flush_diagnostics__"})
+    messages = [d["message"] for d in lsp.diagnostics.get(vend_uri, [])]
+    check("inspections 偵測 Post（含 vendor 祖先）沒有 notThere",
+          any("notThere" in m for m in messages), str(messages))
+    check("inspections 不誤報 vendor 繼承的 persist",
+          not any("persist" in m for m in messages), str(messages))
+
     # 4g. 類別名補全 → 自動 use 導入（Repository 不在 use 清單）
     items = lsp.send("textDocument/completion",
                      {**doc, "position": pos(PLAYGROUND, "new Reposit", 11)})

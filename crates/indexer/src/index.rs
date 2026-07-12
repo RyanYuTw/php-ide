@@ -297,3 +297,31 @@ pub fn is_php(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("php"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// vendor/ 常被 .gitignore 排除，但框架基底類別必須進索引，
+    /// 否則跨 vendor 的繼承鏈、補全、undefined-method 檢查全都會斷。
+    #[test]
+    fn index_dir_includes_gitignored_vendor() {
+        let root = std::env::temp_dir().join(format!("phpls-index-test-{}", std::process::id()));
+        let vendor = root.join("vendor").join("acme").join("src");
+        std::fs::create_dir_all(&vendor).unwrap();
+        // ignore crate 預設只在 git repo 內套用 .gitignore，補一個 .git 目錄模擬
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "/vendor/\n").unwrap();
+        std::fs::write(
+            vendor.join("Base.php"),
+            "<?php\nnamespace Acme;\nclass Base {}\n",
+        )
+        .unwrap();
+
+        let index = Index::new();
+        index.index_dir(&root);
+        let hits = index.find_by_fqn("Acme\\Base");
+        std::fs::remove_dir_all(&root).ok();
+        assert_eq!(hits.len(), 1, "被 .gitignore 的 vendor/ 檔案必須照樣索引");
+    }
+}
