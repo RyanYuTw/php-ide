@@ -5,8 +5,15 @@ import {
   type CompletionContext,
   type CompletionResult,
 } from "@codemirror/autocomplete";
-import { type Extension, type Text } from "@codemirror/state";
-import { EditorView, hoverTooltip, keymap, type Tooltip } from "@codemirror/view";
+import { type Extension, StateEffect, StateField, type Text } from "@codemirror/state";
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  hoverTooltip,
+  keymap,
+  type Tooltip,
+} from "@codemirror/view";
 
 import { LspClient, pathToUri, uriToPath } from "./client";
 
@@ -58,6 +65,26 @@ function wordAt(doc: Text, pos: number): string {
   while (end < text.length && isWord(text[end])) end++;
   return text.slice(start, end);
 }
+
+// ── 同檔反白（游標停在識別字上，自動亮所有出現處） ──────
+const setUsageHighlights = StateEffect.define<{ from: number; to: number }[]>();
+const usageHighlightMark = Decoration.mark({ class: "cm-usage-highlight" });
+const usageHighlightField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    deco = deco.map(tr.changes);
+    for (const e of tr.effects) {
+      if (e.is(setUsageHighlights)) {
+        deco = Decoration.set(
+          e.value.map((r) => usageHighlightMark.range(r.from, r.to)),
+          true,
+        );
+      }
+    }
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 export function lspExtensions(
   lsp: LspClient,
@@ -158,6 +185,23 @@ export function lspExtensions(
     if (edit?.changes) await applyWorkspaceEdit(edit.changes);
   };
 
+  let highlightTimer = 0;
+  const refreshHighlights = (view: EditorView): void => {
+    window.clearTimeout(highlightTimer);
+    highlightTimer = window.setTimeout(async () => {
+      const head = view.state.selection.main.head;
+      const result = await lsp.request<any[] | null>("textDocument/documentHighlight", {
+        textDocument: { uri },
+        position: lspPos(view.state.doc, head),
+      });
+      const ranges = (result ?? []).map((h) => ({
+        from: cmOffset(view.state.doc, h.range.start),
+        to: cmOffset(view.state.doc, h.range.end),
+      }));
+      view.dispatch({ effects: setUsageHighlights.of(ranges) });
+    }, 200);
+  };
+
   const findUsages = async (view: EditorView): Promise<void> => {
     if (!showUsages) return;
     const head = view.state.selection.main.head;
@@ -173,6 +217,7 @@ export function lspExtensions(
   return [
     autocompletion({ override: [completionSource], activateOnTyping: true }),
     hover,
+    usageHighlightField,
     keymap.of([
       { key: "F12", run: (view) => (void gotoDefinition(view, view.state.selection.main.head), true) },
       { key: "Mod-b", run: (view) => (void gotoDefinition(view, view.state.selection.main.head), true) },
@@ -190,6 +235,7 @@ export function lspExtensions(
     }),
     EditorView.updateListener.of((update) => {
       if (update.docChanged) lsp.didChange(path, update.state.doc.toString());
+      if (update.docChanged || update.selectionSet) refreshHighlights(update.view);
     }),
   ];
 }

@@ -4,5 +4,5 @@ pub mod resolve;
 pub mod symbol;
 pub mod watcher;
 
-pub use index::{Index, IndexStats};
+pub use index::{scan_word, Index, IndexStats};
 pub use symbol::{ClassInfo, FileData, Symbol, SymbolKind};

@@ -315,6 +315,7 @@ impl LanguageServer for Backend {
                 }),
                 definition_provider: Some(OneOf::Left(true)),
                 references_provider: Some(OneOf::Left(true)),
+                document_highlight_provider: Some(OneOf::Left(true)),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 workspace_symbol_provider: Some(OneOf::Left(true)),
                 rename_provider: Some(OneOf::Right(RenameOptions {
@@ -480,6 +481,33 @@ impl LanguageServer for Backend {
             })
             .collect();
         Ok(Some(locations))
+    }
+
+    /// 同檔反白：只掃當前文件內容，不查整個索引（比 references 輕量）。
+    async fn document_highlight(
+        &self,
+        params: DocumentHighlightParams,
+    ) -> Result<Option<Vec<DocumentHighlight>>> {
+        let uri = params.text_document_position_params.text_document.uri;
+        let pos = params.text_document_position_params.position;
+        let Some(src) = self.doc_text(&uri) else {
+            return Ok(None);
+        };
+        let offset = analyze::byte_offset(&src, pos.line, pos.character);
+        let Some(word) = analyze::word_at(&src, offset) else {
+            return Ok(None);
+        };
+        let highlights: Vec<DocumentHighlight> = indexer::scan_word(&src, &word.word)
+            .into_iter()
+            .map(|(line, col)| DocumentHighlight {
+                range: Range::new(
+                    Position::new(line, col),
+                    Position::new(line, col + word.word.len() as u32),
+                ),
+                kind: Some(DocumentHighlightKind::TEXT),
+            })
+            .collect();
+        Ok(Some(highlights))
     }
 
     async fn prepare_rename(

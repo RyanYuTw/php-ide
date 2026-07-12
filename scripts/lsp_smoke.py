@@ -171,6 +171,12 @@ def main():
     check("references getName 涵蓋定義與 overlay 使用處",
           {"User.php", "Playground.php"} <= ref_files, str(ref_files))
 
+    # 4f2. 同檔反白：只掃 Playground 本身，getName 在此檔出現兩次
+    highlights = lsp.send("textDocument/documentHighlight",
+                          {**doc, "position": pos(PLAYGROUND, "getName")})
+    check("documentHighlight getName 僅限本檔兩處",
+          len(highlights or []) == 2, str(highlights))
+
     # 4g. 類別名補全 → 自動 use 導入（Repository 不在 use 清單）
     items = lsp.send("textDocument/completion",
                      {**doc, "position": pos(PLAYGROUND, "new Reposit", 11)})

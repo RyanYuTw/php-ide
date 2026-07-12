@@ -269,7 +269,7 @@ impl Index {
 }
 
 /// 逐行掃描 `word` 出現位置（前後不得為識別字字元）。回傳 0-based (line, col)。
-fn scan_word(text: &str, word: &str) -> Vec<(u32, u32)> {
+pub fn scan_word(text: &str, word: &str) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     if word.is_empty() {
         return out;

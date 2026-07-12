@@ -170,6 +170,9 @@ body.debugging #debug-toggle.activity-btn,
 .tree-menu-item { padding: 5px 14px; cursor: pointer; }
 .tree-menu-item:hover { background: var(--accent); color: #fff; }
 
+/* 游標停在識別字上，同檔反白所有出現處（textDocument/documentHighlight） */
+.cm-usage-highlight { background: rgba(53, 116, 240, 0.28); border-radius: 2px; }
+
 /* ── 編輯區 ─────────────────────────── */
 #main {
   grid-area: main;
