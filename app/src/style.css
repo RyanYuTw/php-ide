@@ -615,6 +615,21 @@ body.chat #chat-panel { display: flex; }
   min-width: 160px;
 }
 
+/* Alt+Enter 快速修正選單（💡） */
+.codeaction-menu {
+  position: fixed;
+  z-index: 100;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  padding: 4px 0;
+  min-width: 220px;
+  font-size: 13px;
+}
+.codeaction-item { padding: 5px 12px; cursor: pointer; color: var(--fg); white-space: nowrap; }
+.codeaction-item:hover, .codeaction-item.active { background: var(--accent); color: #fff; }
+
 .placeholder {
   display: flex;
   height: 100%;

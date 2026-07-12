@@ -190,6 +190,23 @@ def main():
     check("formatting 重新縮排巢狀區塊",
           bool(edits) and edits[0]["newText"] == expected, str(edits))
 
+    # 4f4. Code Action：引用未 import 的 Repository，建議補 use
+    ca_src = ("<?php\n\nnamespace App\\Http;\n\nclass NeedsRepo\n{\n"
+              "    public function f(): Repository {}\n}\n")
+    ca_uri = (FIXTURES / "CodeAction.php").as_uri()
+    lsp.send("textDocument/didOpen", {
+        "textDocument": {"uri": ca_uri, "languageId": "php", "version": 1, "text": ca_src},
+    }, notification=True)
+    ca_pos = pos(ca_src, "Repository")
+    actions = lsp.send("textDocument/codeAction", {
+        "textDocument": {"uri": ca_uri},
+        "range": {"start": ca_pos, "end": ca_pos},
+        "context": {"diagnostics": []},
+    })
+    titles = [a["title"] for a in (actions or [])]
+    check("codeAction 建議 Import App\\Contracts\\Repository",
+          any("App\\Contracts\\Repository" in t for t in titles), str(titles))
+
     # 4g. 類別名補全 → 自動 use 導入（Repository 不在 use 清單）
     items = lsp.send("textDocument/completion",
                      {**doc, "position": pos(PLAYGROUND, "new Reposit", 11)})

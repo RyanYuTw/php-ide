@@ -36,6 +36,11 @@ export interface LspTextEdit {
 /** uri → edits，LSP WorkspaceEdit.changes */
 export type WorkspaceChanges = Record<string, LspTextEdit[]>;
 
+export interface CodeAction {
+  title: string;
+  edit?: { changes?: WorkspaceChanges };
+}
+
 // LSP CompletionItemKind → CodeMirror completion type
 const KIND_MAP: Record<number, string> = {
   2: "method", 3: "function", 4: "class", 5: "property", 6: "variable",
@@ -229,6 +234,18 @@ export function lspExtensions(
     });
   };
 
+  const quickFix = async (view: EditorView): Promise<void> => {
+    const sel = view.state.selection.main;
+    const actions = await lsp.request<CodeAction[] | null>("textDocument/codeAction", {
+      textDocument: { uri },
+      range: { start: lspPos(view.state.doc, sel.from), end: lspPos(view.state.doc, sel.to) },
+      context: { diagnostics: [] },
+    });
+    if (!actions || actions.length === 0) return;
+    const pick = await pickAction(view, sel.head, actions);
+    if (pick?.edit?.changes) await applyWorkspaceEdit(pick.edit.changes);
+  };
+
   return [
     autocompletion({ override: [completionSource], activateOnTyping: true }),
     hover,
@@ -239,6 +256,7 @@ export function lspExtensions(
       { key: "F2", run: (view) => (void rename(view), true) },
       { key: "Shift-F12", run: (view) => (void findUsages(view), true) },
       { key: "Mod-Alt-l", run: (view) => (void formatDocument(view), true) },
+      { key: "Alt-Enter", run: (view) => (void quickFix(view), true) },
     ]),
     EditorView.domEventHandlers({
       mousedown(event, view) {
@@ -284,6 +302,68 @@ function promptAt(view: EditorView, pos: number, initial: string): Promise<strin
     document.body.appendChild(input);
     input.focus();
     input.select();
+  });
+}
+
+/** 游標處浮動選單，供 Alt-Enter Quick Fix 選擇要套用的 code action。 */
+function pickAction(view: EditorView, pos: number, actions: CodeAction[]): Promise<CodeAction | null> {
+  return new Promise((resolve) => {
+    const coords = view.coordsAtPos(pos);
+    const menu = document.createElement("div");
+    menu.className = "codeaction-menu";
+    if (coords) {
+      menu.style.left = `${coords.left}px`;
+      menu.style.top = `${coords.bottom + 4}px`;
+    }
+    let active = 0;
+    const items = actions.map((action, i) => {
+      const item = document.createElement("div");
+      item.className = "codeaction-item";
+      item.textContent = action.title;
+      item.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        finish(action);
+      });
+      item.addEventListener("mouseenter", () => setActive(i));
+      menu.appendChild(item);
+      return item;
+    });
+    const setActive = (i: number) => {
+      active = i;
+      items.forEach((el, idx) => el.classList.toggle("active", idx === active));
+    };
+    setActive(0);
+
+    let done = false;
+    const finish = (value: CodeAction | null) => {
+      if (done) return;
+      done = true;
+      document.removeEventListener("keydown", onKeyDown, true);
+      menu.remove();
+      view.focus();
+      resolve(value);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "ArrowDown") {
+        setActive((active + 1) % items.length);
+        e.preventDefault();
+        e.stopPropagation();
+      } else if (e.key === "ArrowUp") {
+        setActive((active - 1 + items.length) % items.length);
+        e.preventDefault();
+        e.stopPropagation();
+      } else if (e.key === "Enter") {
+        finish(actions[active]);
+        e.preventDefault();
+        e.stopPropagation();
+      } else if (e.key === "Escape") {
+        finish(null);
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    document.body.appendChild(menu);
   });
 }
 

@@ -317,6 +317,7 @@ impl LanguageServer for Backend {
                 references_provider: Some(OneOf::Left(true)),
                 document_highlight_provider: Some(OneOf::Left(true)),
                 document_formatting_provider: Some(OneOf::Left(true)),
+                code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 workspace_symbol_provider: Some(OneOf::Left(true)),
                 rename_provider: Some(OneOf::Right(RenameOptions {
@@ -525,6 +526,55 @@ impl LanguageServer for Backend {
             })
             .collect();
         Ok(Some(highlights))
+    }
+
+    /// Quick Fix：游標在未 import 的類別名上時，補建議 use 語句。
+    async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
+        let uri = params.text_document.uri;
+        let pos = params.range.start;
+        let Some(src) = self.doc_text(&uri) else {
+            return Ok(None);
+        };
+        let offset = analyze::byte_offset(&src, pos.line, pos.character);
+        let Some(word) = analyze::word_at(&src, offset) else {
+            return Ok(None);
+        };
+        if word.access != Access::Bare {
+            return Ok(None);
+        }
+        let scope = analyze::scope_at(&src, offset);
+        let uses = analyze::use_map(&src);
+        let resolved = analyze::resolve_class(&word.qualified, &scope.namespace, &uses);
+        if !self.index.find_by_fqn(&resolved).is_empty() {
+            return Ok(None); // 已經能正確解析，不用 import
+        }
+        let candidates: Vec<Symbol> = self
+            .index
+            .find_by_name(&word.word)
+            .into_iter()
+            .map(|(_, s)| s)
+            .filter(|s| TYPE_KINDS.contains(&s.kind))
+            .collect();
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let mut actions = Vec::new();
+        for sym in candidates.iter().take(5) {
+            let (line, new_text) = analyze::use_insert_edit(&src, &sym.fqn);
+            let ins = Position::new(line, 0);
+            let mut changes = std::collections::HashMap::new();
+            changes.insert(uri.clone(), vec![TextEdit { range: Range::new(ins, ins), new_text }]);
+            actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                title: format!("Import {}", sym.fqn),
+                kind: Some(CodeActionKind::QUICKFIX),
+                edit: Some(WorkspaceEdit {
+                    changes: Some(changes),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }));
+        }
+        Ok(Some(actions))
     }
 
     async fn prepare_rename(
