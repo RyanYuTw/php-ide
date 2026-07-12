@@ -4,6 +4,7 @@ import {
   type Completion,
   type CompletionContext,
   type CompletionResult,
+  type CompletionSource,
 } from "@codemirror/autocomplete";
 import { type Extension, StateEffect, StateField, type Text } from "@codemirror/state";
 import {
@@ -98,6 +99,7 @@ export function lspExtensions(
   openLocation: (target: OpenTarget) => void,
   applyWorkspaceEdit: (changes: WorkspaceChanges) => Promise<void>,
   showUsages?: (word: string, locations: any[]) => void,
+  extraCompletions: CompletionSource[] = [],
 ): Extension {
   const uri = pathToUri(path);
 
@@ -283,7 +285,7 @@ export function lspExtensions(
   };
 
   return [
-    autocompletion({ override: [completionSource], activateOnTyping: true }),
+    autocompletion({ override: [...extraCompletions, completionSource], activateOnTyping: true }),
     hover,
     usageHighlightField,
     keymap.of([

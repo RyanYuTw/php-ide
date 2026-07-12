@@ -1,6 +1,7 @@
 // 分頁編輯器：CodeMirror 6 + PHP 語法 + LSP。
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { php } from "@codemirror/lang-php";
+import { bladeCompletionSource, bladeHighlight, isBladePath } from "./blade";
 import { bracketMatching, indentUnit } from "@codemirror/language";
 import { type Diagnostic, lintGutter, setDiagnostics } from "@codemirror/lint";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
@@ -366,8 +367,10 @@ export class Editor {
       }),
     ];
     if (path.endsWith(".php")) {
+      const blade = isBladePath(path);
       extensions.push(breakpointGutter(path), debugLineField, lintGutter());
       extensions.push(php());
+      if (blade) extensions.push(bladeHighlight());
       extensions.push(
         lspExtensions(
           this.lsp,
@@ -375,6 +378,7 @@ export class Editor {
           (target) => void this.open(target.path, target),
           (changes) => this.applyWorkspaceEdit(changes),
           (word, locations) => this.onFindUsages?.(word, locations),
+          blade ? [bladeCompletionSource] : [],
         ),
       );
     }
