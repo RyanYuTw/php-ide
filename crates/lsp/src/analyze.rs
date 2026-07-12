@@ -142,6 +142,156 @@ pub fn enclosing_function(src: &str, start: usize, end: usize) -> Option<(usize,
     }
 }
 
+/// 符號宣告處的展示資訊（hover / signature help 用）。
+pub struct DeclInfo {
+    /// 完整簽名（多行參數壓成一行），如 `public function f(int $a): bool`
+    pub signature: String,
+    /// 宣告前的 docblock 內文（已去掉 `/** */` 與行首 `*`）
+    pub docblock: Option<String>,
+}
+
+/// 從符號的宣告位置（tree-sitter 0-based line/col）擷取簽名與 docblock。
+/// `@method` 合成符號的位置落在 docblock 註解內，簽名就是該註解行本身。
+pub fn declaration_info(src: &str, line: u32, column: u32) -> Option<DeclInfo> {
+    let offset = byte_offset(src, line, column);
+    let tree = parse(src)?;
+    let mut node = tree
+        .root_node()
+        .named_descendant_for_byte_range(offset, offset)?;
+
+    if node.kind() == "comment" {
+        let sig = src
+            .lines()
+            .nth(line as usize)?
+            .trim()
+            .trim_start_matches('*')
+            .trim()
+            .to_string();
+        return Some(DeclInfo { signature: sig, docblock: None });
+    }
+
+    loop {
+        match node.kind() {
+            "function_definition" | "method_declaration" | "class_declaration"
+            | "interface_declaration" | "trait_declaration" | "enum_declaration" => {
+                let end = node
+                    .child_by_field_name("body")
+                    .map(|b| b.start_byte())
+                    .unwrap_or(node.end_byte());
+                return Some(DeclInfo {
+                    signature: squash_ws(&src[node.start_byte()..end]),
+                    docblock: docblock_before(node, src),
+                });
+            }
+            "property_declaration" | "const_declaration" | "enum_case" => {
+                return Some(DeclInfo {
+                    signature: squash_ws(&src[node.start_byte()..node.end_byte()]),
+                    docblock: docblock_before(node, src),
+                });
+            }
+            _ => node = node.parent()?,
+        }
+    }
+}
+
+/// 節點前一個兄弟若是 `/** */` docblock，取其內文。
+fn docblock_before(node: tree_sitter::Node, src: &str) -> Option<String> {
+    let prev = node.prev_named_sibling()?;
+    if prev.kind() != "comment" {
+        return None;
+    }
+    let text = &src[prev.start_byte()..prev.end_byte()];
+    if !text.starts_with("/**") {
+        return None;
+    }
+    let body = text
+        .trim_start_matches("/**")
+        .trim_end_matches("*/")
+        .lines()
+        .map(|l| l.trim().trim_start_matches('*').trim())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let body = body.trim().to_string();
+    (!body.is_empty()).then_some(body)
+}
+
+fn squash_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 游標所在的函式呼叫上下文：回傳 callee 最後一個字元的 offset 與目前參數序號
+/// （游標前同層逗號數）。掃不到未配對的 `(` 或跨越 `;` 就回 None。
+pub fn call_context(src: &str, offset: usize) -> Option<(usize, u32)> {
+    let bytes = src.as_bytes();
+    let mut depth = 0i32;
+    let mut commas = 0u32;
+    let mut i = offset.min(bytes.len());
+    let floor = i.saturating_sub(4096); // 呼叫式不會太長，別掃整份文件
+    while i > floor {
+        i -= 1;
+        match bytes[i] {
+            b')' | b']' | b'}' => depth += 1,
+            b'(' if depth == 0 => {
+                let mut j = i;
+                while j > 0 && bytes[j - 1].is_ascii_whitespace() {
+                    j -= 1;
+                }
+                if j == 0 {
+                    return None;
+                }
+                return Some((j - 1, commas));
+            }
+            b'[' | b'{' if depth == 0 => commas = 0, // 內層字面值的逗號不算參數
+            b'(' | b'[' | b'{' => depth -= 1,
+            b',' if depth == 0 => commas += 1,
+            b'"' | b'\'' => {
+                // 粗略跳過字串字面值：往回找成對引號
+                let quote = bytes[i];
+                while i > floor && bytes[i - 1] != quote {
+                    i -= 1;
+                }
+                i = i.saturating_sub(1);
+            }
+            b';' if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// 從簽名字串拆出參數清單（頂層逗號分割）。
+pub fn split_params(signature: &str) -> Vec<String> {
+    let start = match signature.find('(') {
+        Some(i) => i + 1,
+        None => return Vec::new(),
+    };
+    let end = signature.rfind(')').unwrap_or(signature.len());
+    if end <= start {
+        return Vec::new();
+    }
+    let inner = &signature[start..end];
+    let mut params = Vec::new();
+    let mut depth = 0i32;
+    let mut cur = String::new();
+    for ch in inner.chars() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                params.push(cur.trim().to_string());
+                cur.clear();
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(ch);
+    }
+    if !cur.trim().is_empty() {
+        params.push(cur.trim().to_string());
+    }
+    params
+}
+
 /// `->` 鏈的一段：`$this->user->getName()` 拆成 `$this`、`user`、`getName()`。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChainSeg {
@@ -516,6 +666,59 @@ pub fn use_insert_edit(src: &str, fqn: &str) -> (u32, String) {
         (line + 1, format!("\nuse {fqn};\n"))
     } else {
         (1, format!("\nuse {fqn};\n"))
+    }
+}
+
+#[cfg(test)]
+mod decl_info_tests {
+    use super::*;
+
+    const SRC: &str = "<?php\nclass Foo\n{\n    /**\n     * 存檔並回傳結果。\n     *\n     * @return bool 是否成功\n     */\n    public function save(\n        int $flags,\n        ?string $note = null,\n    ): bool {\n        return true;\n    }\n}\n";
+
+    #[test]
+    fn signature_squashes_multiline_params_and_extracts_docblock() {
+        // save 的 method_declaration 起點在第 8 行（0-based）
+        let info = declaration_info(SRC, 8, 4).unwrap();
+        assert_eq!(
+            info.signature,
+            "public function save( int $flags, ?string $note = null, ): bool"
+        );
+        let doc = info.docblock.unwrap();
+        assert!(doc.contains("存檔並回傳結果。"), "{doc}");
+        assert!(doc.contains("@return bool"), "{doc}");
+    }
+
+    #[test]
+    fn at_method_annotation_line_is_its_own_signature() {
+        let src = "<?php\n/**\n * @method static Foo make(int $x)\n */\nclass F {}\n";
+        let info = declaration_info(src, 2, 3).unwrap();
+        assert_eq!(info.signature, "@method static Foo make(int $x)");
+        assert!(info.docblock.is_none());
+    }
+
+    #[test]
+    fn call_context_counts_top_level_commas_only() {
+        let src = "<?php\nf($a, [1, 2], ";
+        let (callee_end, commas) = call_context(src, src.len()).unwrap();
+        assert_eq!(&src[callee_end..callee_end + 1], "f");
+        assert_eq!(commas, 2);
+    }
+
+    #[test]
+    fn call_context_ignores_commas_in_strings_and_stops_at_semicolon() {
+        let src = "<?php\ng('a,b', ";
+        let (_, commas) = call_context(src, src.len()).unwrap();
+        assert_eq!(commas, 1);
+        assert!(call_context("<?php\n$x = 1; ", 11).is_none());
+    }
+
+    #[test]
+    fn split_params_handles_nested_defaults() {
+        let sig = "function f(int $a, array $b = [1, 2], ?User $c = null): void";
+        assert_eq!(
+            split_params(sig),
+            vec!["int $a", "array $b = [1, 2]", "?User $c = null"]
+        );
     }
 }
 

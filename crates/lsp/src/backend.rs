@@ -519,6 +519,11 @@ impl LanguageServer for Backend {
                 document_formatting_provider: Some(OneOf::Left(true)),
                 code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
+                signature_help_provider: Some(SignatureHelpOptions {
+                    trigger_characters: Some(vec!["(".into(), ",".into()]),
+                    retrigger_characters: None,
+                    work_done_progress_options: Default::default(),
+                }),
                 workspace_symbol_provider: Some(OneOf::Left(true)),
                 rename_provider: Some(OneOf::Right(RenameOptions {
                     prepare_provider: Some(true),
@@ -870,27 +875,81 @@ impl LanguageServer for Backend {
             return Ok(None);
         };
 
-        // 宣告行原文當簽名顯示
-        let decl_line = Url::from_file_path(path)
-            .ok()
-            .and_then(|u| self.doc_text(&u))
-            .and_then(|text| text.lines().nth(sym.line as usize).map(str::to_string))
-            .map(|l| l.trim().to_string())
+        // 宣告處完整簽名 + docblock
+        let target = Url::from_file_path(path).ok().and_then(|u| self.doc_text(&u));
+        let info = target
+            .as_deref()
+            .and_then(|text| analyze::declaration_info(text, sym.line, sym.column));
+        let signature = info
+            .as_ref()
+            .map(|i| i.signature.clone())
             .unwrap_or_default();
-
-        let value = format!(
-            "```php\n{decl_line}\n```\n**{}** `{}`\n\n{}:{}",
+        let mut value = format!(
+            "```php\n{signature}\n```\n**{}** `{}`",
             sym.kind.label(),
             sym.fqn,
-            path.display(),
-            sym.line + 1
         );
+        if let Some(doc) = info.and_then(|i| i.docblock) {
+            value.push_str(&format!("\n\n---\n\n{doc}"));
+        }
+        value.push_str(&format!("\n\n{}:{}", path.display(), sym.line + 1));
         Ok(Some(Hover {
             contents: HoverContents::Markup(MarkupContent {
                 kind: MarkupKind::Markdown,
                 value,
             }),
             range: None,
+        }))
+    }
+
+    async fn signature_help(&self, params: SignatureHelpParams) -> Result<Option<SignatureHelp>> {
+        let uri = params.text_document_position_params.text_document.uri;
+        let pos = params.text_document_position_params.position;
+        let Some(src) = self.doc_text(&uri) else {
+            return Ok(None);
+        };
+        let offset = analyze::byte_offset(&src, pos.line, pos.character);
+        let Some((callee_end, active_param)) = analyze::call_context(&src, offset) else {
+            return Ok(None);
+        };
+        let hits = self.resolve_word(&src, callee_end);
+        let Some((path, sym)) = hits
+            .iter()
+            .find(|(_, s)| matches!(s.kind, SymbolKind::Method | SymbolKind::Function))
+        else {
+            return Ok(None);
+        };
+        let Some(info) = Url::from_file_path(path)
+            .ok()
+            .and_then(|u| self.doc_text(&u))
+            .and_then(|text| analyze::declaration_info(&text, sym.line, sym.column))
+        else {
+            return Ok(None);
+        };
+        let parameters: Vec<ParameterInformation> = analyze::split_params(&info.signature)
+            .into_iter()
+            .map(|p| ParameterInformation {
+                label: ParameterLabel::Simple(p),
+                documentation: None,
+            })
+            .collect();
+        if parameters.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(SignatureHelp {
+            signatures: vec![SignatureInformation {
+                label: info.signature,
+                documentation: info.docblock.map(|d| {
+                    Documentation::MarkupContent(MarkupContent {
+                        kind: MarkupKind::PlainText,
+                        value: d,
+                    })
+                }),
+                parameters: Some(parameters),
+                active_parameter: Some(active_param),
+            }],
+            active_signature: Some(0),
+            active_parameter: Some(active_param),
         }))
     }
 

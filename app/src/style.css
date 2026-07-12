@@ -772,3 +772,26 @@ body.chat #chat-panel { display: flex; }
   justify-content: center;
   color: var(--fg-dim);
 }
+
+/* LSP hover 文件與 signature help 參數提示 */
+.cm-tooltip .lsp-hover {
+  max-width: 560px;
+  padding: 6px 10px;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+.lsp-hover-sig {
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+  color: #a9b7c6;
+  margin-bottom: 4px;
+  white-space: pre-wrap;
+}
+.lsp-hover-body { color: var(--fg-dim); }
+.cm-tooltip .lsp-signature {
+  max-width: 560px;
+  padding: 5px 10px;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+.lsp-signature b { color: #ffc66d; font-weight: 600; }

@@ -380,6 +380,41 @@ def main():
     value = (hover or {}).get("contents", {}).get("value", "")
     check("hover Status::Active 顯示 FQN", "App\\Enums\\Status::Active" in value, value)
 
+    # 5b. hover：完整簽名 + docblock（getName 在 User.php 有註解）
+    hover = lsp.send("textDocument/hover",
+                     {**doc, "position": pos(PLAYGROUND, "getName")})
+    value = (hover or {}).get("contents", {}).get("value", "")
+    check("hover getName 顯示完整簽名",
+          "public function getName(): string" in value, value)
+    check("hover getName 顯示 docblock", "取得使用者顯示名稱" in value, value)
+
+    # 5c. signature help：打 `(` 與 `,` 之後的參數提示
+    sig_src = ("<?php\n\nnamespace App\\Http;\n\nuse App\\Models\\User;\n\n"
+               "class SigDemo\n{\n"
+               "    public function run(): void\n    {\n"
+               "        $u = new User();\n"
+               "        $u->setEmail(\n"
+               "        config('app.name', \n"
+               "    }\n}\n")
+    sig_uri = (FIXTURES / "SigHelp.php").as_uri()
+    lsp.send("textDocument/didOpen", {
+        "textDocument": {"uri": sig_uri, "languageId": "php", "version": 1, "text": sig_src},
+    }, notification=True)
+    sdoc = {"textDocument": {"uri": sig_uri}}
+    help1 = lsp.send("textDocument/signatureHelp",
+                     {**sdoc, "position": pos(sig_src, "$u->setEmail(", len("$u->setEmail("))})
+    sig1 = ((help1 or {}).get("signatures") or [{}])[0]
+    check("signatureHelp setEmail 簽名與參數",
+          "setEmail(?string $email)" in sig1.get("label", "")
+          and (help1 or {}).get("activeParameter") == 0, str(help1))
+    help2 = lsp.send("textDocument/signatureHelp",
+                     {**sdoc, "position": pos(sig_src, "config('app.name', ", len("config('app.name', "))})
+    sig2 = ((help2 or {}).get("signatures") or [{}])[0]
+    params2 = [p.get("label") for p in sig2.get("parameters", [])]
+    check("signatureHelp config 第二參數 active",
+          (help2 or {}).get("activeParameter") == 1
+          and params2 == ["string $key", "mixed $default = null"], str(help2))
+
     # 6. workspace/symbol
     syms = lsp.send("workspace/symbol", {"query": "slugify"})
     names = [s["name"] for s in (syms or [])]

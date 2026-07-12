@@ -11,6 +11,11 @@ class User extends BaseModel
     protected string $name;
     private ?string $email = null;
 
+    /**
+     * 取得使用者顯示名稱。
+     *
+     * @return string 已解析的全名
+     */
     public function getName(): string
     {
         return $this->name;

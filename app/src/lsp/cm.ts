@@ -13,6 +13,7 @@ import {
   EditorView,
   hoverTooltip,
   keymap,
+  showTooltip,
   type Tooltip,
 } from "@codemirror/view";
 
@@ -152,7 +153,23 @@ export function lspExtensions(
       create: () => {
         const dom = document.createElement("div");
         dom.className = "lsp-hover";
-        dom.textContent = value.replace(/```\w*\n?|```/g, "").trim();
+        // 開頭的 ```php 簽名獨立成程式碼區塊，其餘（FQN、docblock、路徑）當純文字
+        const m = value.match(/^```php\n([\s\S]*?)\n?```\n?/);
+        if (m) {
+          const sig = document.createElement("pre");
+          sig.className = "lsp-hover-sig";
+          sig.textContent = m[1];
+          dom.appendChild(sig);
+        }
+        const rest = (m ? value.slice(m[0].length) : value)
+          .replace(/```\w*\n?|```/g, "")
+          .replace(/\*\*|`/g, "")
+          .replace(/^---$/m, "")
+          .trim();
+        const body = document.createElement("div");
+        body.className = "lsp-hover-body";
+        body.textContent = rest;
+        dom.appendChild(body);
         return { dom };
       },
     };
@@ -271,6 +288,79 @@ export function lspExtensions(
     view.focus();
   };
 
+  // Signature help：打 `(` 或 `,` 時顯示參數提示，`)`／換行／Esc 關閉
+  const sigHelpEffect = StateEffect.define<Tooltip | null>();
+  const sigHelpField = StateField.define<Tooltip | null>({
+    create: () => null,
+    update(value, tr) {
+      if (value && tr.docChanged) value = { ...value, pos: tr.changes.mapPos(value.pos) };
+      for (const e of tr.effects) if (e.is(sigHelpEffect)) value = e.value;
+      return value;
+    },
+    provide: (f) => showTooltip.from(f),
+  });
+
+  const makeSigTooltip = (pos: number, sig: any, active: number): Tooltip => ({
+    pos,
+    above: true,
+    create: () => {
+      const dom = document.createElement("div");
+      dom.className = "lsp-signature";
+      const label: string = sig.label ?? "";
+      const params: string[] = (sig.parameters ?? []).map((p: any) =>
+        typeof p.label === "string" ? p.label : "",
+      );
+      const activeLabel = params[active];
+      const idx = activeLabel ? label.indexOf(activeLabel) : -1;
+      if (idx >= 0 && activeLabel) {
+        dom.append(label.slice(0, idx));
+        const b = document.createElement("b");
+        b.textContent = activeLabel;
+        dom.appendChild(b);
+        dom.append(label.slice(idx + activeLabel.length));
+      } else {
+        dom.textContent = label;
+      }
+      return { dom };
+    },
+  });
+
+  const sigHelpTrigger = EditorView.updateListener.of((update) => {
+    if (!update.docChanged) return;
+    let typed = "";
+    update.changes.iterChanges((_f, _t, _f2, _t2, inserted) => {
+      typed = inserted.sliceString(0);
+    });
+    const last = typed.slice(-1);
+    if (last === "(" || last === ",") {
+      const view = update.view;
+      void lsp
+        .request<any>("textDocument/signatureHelp", {
+          textDocument: { uri },
+          position: lspPos(view.state.doc, view.state.selection.main.head),
+        })
+        .then((help) => {
+          const sig = help?.signatures?.[help.activeSignature ?? 0];
+          const active = help?.activeParameter ?? sig?.active_parameter ?? 0;
+          const tooltip = sig
+            ? makeSigTooltip(view.state.selection.main.head, sig, active)
+            : null;
+          if (tooltip || view.state.field(sigHelpField)) {
+            view.dispatch({ effects: sigHelpEffect.of(tooltip) });
+          }
+        });
+    } else if ((last === ")" || last === ";" || typed.includes("\n"))
+        && update.view.state.field(sigHelpField)) {
+      update.view.dispatch({ effects: sigHelpEffect.of(null) });
+    }
+  });
+
+  const closeSigHelp = (view: EditorView): boolean => {
+    if (!view.state.field(sigHelpField)) return false;
+    view.dispatch({ effects: sigHelpEffect.of(null) });
+    return true;
+  };
+
   /** Extract Method：走既有 codeAction 通道，挑出 Extract Method 那筆直接套用。 */
   const extractMethod = async (view: EditorView): Promise<void> => {
     const sel = view.state.selection.main;
@@ -288,7 +378,9 @@ export function lspExtensions(
     autocompletion({ override: [...extraCompletions, completionSource], activateOnTyping: true }),
     hover,
     usageHighlightField,
+    sigHelpField,
     keymap.of([
+      { key: "Escape", run: closeSigHelp },
       { key: "F12", run: (view) => (void gotoDefinition(view, view.state.selection.main.head), true) },
       { key: "Mod-b", run: (view) => (void gotoDefinition(view, view.state.selection.main.head), true) },
       { key: "F2", run: (view) => (void rename(view), true) },
@@ -311,6 +403,8 @@ export function lspExtensions(
       if (update.docChanged) lsp.didChange(path, update.state.doc.toString());
       if (update.docChanged || update.selectionSet) refreshHighlights(update.view);
     }),
+    // 必須排在 didChange 同步之後：signatureHelp 請求才會看到最新文件內容
+    sigHelpTrigger,
   ];
 }
 
