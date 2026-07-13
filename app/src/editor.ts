@@ -7,14 +7,17 @@ import { type Diagnostic, lintGutter, setDiagnostics } from "@codemirror/lint";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { EditorState, RangeSet, StateEffect, StateField } from "@codemirror/state";
 import {
+  crosshairCursor,
   Decoration,
   type DecorationSet,
+  drawSelection,
   EditorView,
   gutter,
   GutterMarker,
   keymap,
   lineNumbers,
   highlightActiveLine,
+  rectangularSelection,
 } from "@codemirror/view";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { invoke } from "@tauri-apps/api/core";
@@ -357,6 +360,12 @@ export class Editor {
       lineNumbers(),
       ...gitGutter,
       highlightActiveLine(),
+      // 多游標：Alt+點擊新增游標、Alt+拖曳矩形選取、Cmd+D 選取下一個相同字詞（searchKeymap）
+      EditorState.allowMultipleSelections.of(true),
+      drawSelection(),
+      EditorView.clickAddsSelectionRange.of((e) => e.altKey),
+      rectangularSelection(),
+      crosshairCursor(),
       history(),
       bracketMatching(),
       highlightSelectionMatches(),
