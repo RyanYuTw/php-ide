@@ -13,6 +13,7 @@ import { LspClient } from "./lsp/client";
 import { PhpUnitPanel } from "./phpunit";
 import { PluginManager } from "./plugins";
 import { QuickOpen } from "./quickopen";
+import { syncClassOnFileRename } from "./renameclass";
 import { TextSearch } from "./search";
 import { SettingsPanel } from "./settings";
 import { StructurePanel } from "./structure";
@@ -29,6 +30,7 @@ const tree = new FileTree(
   // 刪除或改名後，關掉該路徑（或其下）已開的分頁
   (path) => editor.closeWhere((p) => p === path || p.startsWith(`${path}/`))
 );
+tree.onBeforeRename = (from, to) => syncClassOnFileRename(lsp, editor, from, to);
 const terminal = new Terminal();
 const dbg = new DbgpClient();
 new DebugPanel(dbg, editor);

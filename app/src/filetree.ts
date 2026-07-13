@@ -26,6 +26,9 @@ export class FileTree {
   private menu: HTMLElement;
   private menuPos = { x: 0, y: 0 };
 
+  /** 改名前呼叫（如同步類別名稱），失敗不阻擋改名本身。 */
+  onBeforeRename?: (from: string, to: string) => Promise<void>;
+
   constructor(
     private onOpen: (path: string) => void,
     private onRemoved?: (path: string) => void
@@ -172,7 +175,13 @@ export class FileTree {
         label: "重新命名",
         run: () => this.promptName("新名稱", entry.name, async (name) => {
           if (name === entry.name) return;
-          await invoke("rename_path", { from: entry.path, to: `${parent}/${name}` });
+          const to = `${parent}/${name}`;
+          if (!entry.is_dir) {
+            await this.onBeforeRename?.(entry.path, to).catch((err) =>
+              console.error("同步類別名稱失敗", err),
+            );
+          }
+          await invoke("rename_path", { from: entry.path, to });
           this.onRemoved?.(entry.path);
           await this.refresh(parent);
         }),
