@@ -55,6 +55,20 @@
         <div class="debug-section-title">輸出</div>
         <pre id="phpunit-log"></pre>
       </aside>
+      <aside id="git-panel">
+        <div id="git-toolbar">
+          <span id="git-branch"></span>
+          <span class="git-spacer"></span>
+          <button id="git-stage-all" title="stage 全部變更">＋全部</button>
+          <button id="git-refresh" title="重新整理">⟳</button>
+        </div>
+        <div id="git-files"></div>
+        <div id="git-commit-area">
+          <textarea id="git-message" rows="3" placeholder="commit 訊息…（Cmd+Enter 送出）"></textarea>
+          <button id="git-commit-btn">Commit</button>
+          <div id="git-result" class="git-result"></div>
+        </div>
+      </aside>
       <aside id="chat-panel">
         <div id="chat-header"><span>Claude</span><span id="chat-model"></span><button id="chat-new" title="開新對話">新對話</button></div>
         <div id="chat-options">

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type { Editor } from "./editor";
+import { toggleToolPanel } from "./toolpanel";
 
 type Status = "running" | "passed" | "failed" | "error" | "ignored";
 
@@ -77,7 +78,7 @@ export class PhpUnitPanel {
 
   constructor(private editor: Editor) {
     document.getElementById("phpunit-toggle")!.addEventListener("click", () => {
-      document.body.classList.toggle("phpunit");
+      toggleToolPanel("phpunit");
     });
     this.toolbarRun.addEventListener("click", () => void this.run());
     this.toolbarRunFile.addEventListener("click", () => void this.run(this.editor.activePath ?? undefined));

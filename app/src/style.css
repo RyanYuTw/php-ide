@@ -45,32 +45,32 @@ body.debugging.chat #app {
     "activity sidebar terminal debug chat";
 }
 
-body.phpunit #app {
+body[class*="tool-"] #app {
   grid-template-columns: 44px 240px 1fr 320px;
   grid-template-areas:
-    "activity sidebar main phpunit"
-    "activity sidebar terminal phpunit";
+    "activity sidebar main tool"
+    "activity sidebar terminal tool";
 }
 
-body.phpunit.debugging #app {
+body[class*="tool-"].debugging #app {
   grid-template-columns: 44px 240px 1fr 300px 320px;
   grid-template-areas:
-    "activity sidebar main debug phpunit"
-    "activity sidebar terminal debug phpunit";
+    "activity sidebar main debug tool"
+    "activity sidebar terminal debug tool";
 }
 
-body.phpunit.chat #app {
+body[class*="tool-"].chat #app {
   grid-template-columns: 44px 240px 1fr 320px 340px;
   grid-template-areas:
-    "activity sidebar main phpunit chat"
-    "activity sidebar terminal phpunit chat";
+    "activity sidebar main tool chat"
+    "activity sidebar terminal tool chat";
 }
 
-body.phpunit.debugging.chat #app {
+body[class*="tool-"].debugging.chat #app {
   grid-template-columns: 44px 240px 1fr 300px 320px 340px;
   grid-template-areas:
-    "activity sidebar main debug phpunit chat"
-    "activity sidebar terminal debug phpunit chat";
+    "activity sidebar main debug tool chat"
+    "activity sidebar terminal debug tool chat";
 }
 
 /* ── Activity Bar ───────────────────── */
@@ -354,7 +354,7 @@ body.debugging #debug-panel { display: flex; }
 
 /* ── PHPUnit ──────────────────────────── */
 #phpunit-panel {
-  grid-area: phpunit;
+  grid-area: tool;
   display: none;
   flex-direction: column;
   background: var(--bg-panel);
@@ -362,7 +362,7 @@ body.debugging #debug-panel { display: flex; }
   min-height: 0;
   overflow: hidden;
 }
-body.phpunit #phpunit-panel { display: flex; }
+body.tool-phpunit #phpunit-panel { display: flex; }
 #phpunit-toolbar {
   display: flex;
   gap: 4px;
@@ -439,44 +439,6 @@ body.phpunit #phpunit-panel { display: flex; }
   height: 3px;
   margin-top: 12px;
 }
-#gitcommit {
-  position: fixed;
-  inset: 0;
-  z-index: 200;
-  display: none;
-  justify-content: center;
-  align-items: flex-start;
-  padding-top: 15vh;
-  background: rgba(0, 0, 0, 0.35);
-}
-#gitcommit.show { display: flex; }
-#gitcommit .qo-box { padding: 12px; display: flex; flex-direction: column; gap: 8px; }
-.git-title { font-weight: 600; }
-.git-files { max-height: 30vh; border: 1px solid var(--border); border-radius: 4px; }
-#gitcommit .qo-item { cursor: default; }
-#gitcommit textarea {
-  resize: vertical;
-  background: var(--bg);
-  color: var(--fg);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 6px 8px;
-  font-family: inherit;
-  font-size: 13px;
-  outline: none;
-}
-#gitcommit textarea:focus { border-color: var(--accent); }
-#gitcommit button {
-  align-self: flex-end;
-  background: var(--accent);
-  color: #fff;
-  border: none;
-  border-radius: 4px;
-  padding: 5px 14px;
-  cursor: pointer;
-}
-#gitcommit button:disabled { opacity: 0.5; }
-.git-result { color: var(--fg-dim); font-size: 12px; min-height: 14px; }
 
 /* 斷點 gutter 與執行行 */
 .cm-breakpoint-gutter { width: 14px; }
@@ -795,3 +757,152 @@ body.chat #chat-panel { display: flex; }
   white-space: pre-wrap;
 }
 .lsp-signature b { color: #ffc66d; font-weight: 600; }
+
+/* ── Git 面板（tool 槽位，與 PHPUnit 互斥） ── */
+#git-panel {
+  grid-area: tool;
+  display: none;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  min-height: 0;
+  overflow: hidden;
+}
+body.tool-git #git-panel { display: flex; }
+#git-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+#git-branch { font-weight: 600; }
+#git-toolbar .git-spacer { flex: 1; }
+#git-toolbar button {
+  background: var(--bg-hover);
+  color: var(--fg);
+  border: none;
+  border-radius: 4px;
+  padding: 3px 8px;
+  cursor: pointer;
+  font-size: 12px;
+}
+#git-toolbar button:hover { background: var(--accent); }
+#git-files { flex: 1; overflow: auto; padding: 4px 0; }
+.git-group {
+  padding: 4px 10px 2px;
+  color: var(--fg-dim);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.git-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  font-size: 12px;
+}
+.git-row:hover { background: var(--bg-hover); }
+.git-stage-btn {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  line-height: 14px;
+  text-align: center;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg);
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 0;
+}
+.git-stage-btn:hover { border-color: var(--accent); color: var(--fg); }
+.git-st { flex: none; width: 12px; font-weight: 700; }
+.git-st-m { color: #3574f0; }
+.git-st-a { color: #499c54; }
+.git-st-d { color: #db5c5c; }
+.git-st-u { color: #9876aa; }
+.git-path { overflow: hidden; text-overflow: ellipsis; }
+.git-empty { padding: 8px 10px; color: var(--fg-dim); font-size: 12px; }
+#git-commit-area {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+}
+#git-commit-area textarea {
+  resize: vertical;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px 8px;
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+}
+#git-commit-area textarea:focus { border-color: var(--accent); }
+#git-commit-area button {
+  align-self: flex-end;
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  border-radius: 4px;
+  padding: 5px 14px;
+  cursor: pointer;
+}
+#git-commit-area button:disabled { opacity: 0.5; }
+.git-result { color: var(--fg-dim); font-size: 12px; min-height: 14px; }
+
+/* Diff 檢視 overlay */
+#diffview {
+  position: fixed;
+  inset: 6vh 8vw;
+  z-index: 200;
+  display: none;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+#diffview.show { display: flex; }
+#diffview-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+#diffview-header .git-spacer { flex: 1; }
+#diffview-close {
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  font-size: 16px;
+  cursor: pointer;
+}
+#diffview-close:hover { color: var(--fg); }
+#diffview-body {
+  flex: 1;
+  overflow: auto;
+  margin: 0;
+  padding: 8px 0;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.diff-line { padding: 0 12px; white-space: pre; }
+.diff-add { background: rgba(73, 156, 84, 0.18); color: #a5c25c; }
+.diff-del { background: rgba(219, 92, 92, 0.16); color: #db5c5c; }
+.diff-hunk { color: #56b6c2; background: rgba(86, 182, 194, 0.08); }
+.diff-meta { color: var(--fg-dim); }
