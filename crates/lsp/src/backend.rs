@@ -466,6 +466,42 @@ const WORD_KINDS: &[SymbolKind] = &[
 /// 選取的敘述抽取為新的 private method，原處換成 `$this->extracted(...)`。
 /// 選取範圍內出現的 `$變數`（除了 `$this`）當成新方法的參數；不處理選取範圍
 /// 計算出、選取範圍之後還會用到的區域變數（回傳值），這種情況需使用者自行調整。
+/// analyze::DocSymbol → LSP DocumentSymbol（byte 範圍 → Position）。
+#[allow(deprecated)] // DocumentSymbol.deprecated 欄位本身標記 deprecated，仍必填
+fn to_document_symbol(src: &str, s: analyze::DocSymbol) -> DocumentSymbol {
+    let range = |start: usize, end: usize| {
+        let (sl, sc) = analyze::position_at(src, start);
+        let (el, ec) = analyze::position_at(src, end);
+        Range::new(Position::new(sl, sc), Position::new(el, ec))
+    };
+    let kind = match s.kind {
+        "interface" => tower_lsp::lsp_types::SymbolKind::INTERFACE,
+        "trait" => tower_lsp::lsp_types::SymbolKind::CLASS,
+        "enum" => tower_lsp::lsp_types::SymbolKind::ENUM,
+        "function" => tower_lsp::lsp_types::SymbolKind::FUNCTION,
+        "method" => tower_lsp::lsp_types::SymbolKind::METHOD,
+        "constructor" => tower_lsp::lsp_types::SymbolKind::CONSTRUCTOR,
+        "property" => tower_lsp::lsp_types::SymbolKind::PROPERTY,
+        "const" => tower_lsp::lsp_types::SymbolKind::CONSTANT,
+        "case" => tower_lsp::lsp_types::SymbolKind::ENUM_MEMBER,
+        _ => tower_lsp::lsp_types::SymbolKind::CLASS,
+    };
+    DocumentSymbol {
+        name: s.name,
+        detail: s.detail,
+        kind,
+        tags: None,
+        deprecated: None,
+        range: range(s.start, s.end),
+        selection_range: range(s.sel_start, s.sel_end),
+        children: if s.children.is_empty() {
+            None
+        } else {
+            Some(s.children.into_iter().map(|c| to_document_symbol(src, c)).collect())
+        },
+    }
+}
+
 /// inspections::Finding → LSP WARNING Diagnostic。
 fn finding_diagnostics(src: &str, findings: Vec<crate::inspections::Finding>) -> Vec<Diagnostic> {
     findings
@@ -667,6 +703,7 @@ impl LanguageServer for Backend {
                     work_done_progress_options: Default::default(),
                 }),
                 workspace_symbol_provider: Some(OneOf::Left(true)),
+                document_symbol_provider: Some(OneOf::Left(true)),
                 rename_provider: Some(OneOf::Right(RenameOptions {
                     prepare_provider: Some(true),
                     work_done_progress_options: Default::default(),
@@ -1003,6 +1040,20 @@ impl LanguageServer for Backend {
             changes: Some(changes),
             ..Default::default()
         }))
+    }
+
+    async fn document_symbol(
+        &self,
+        params: DocumentSymbolParams,
+    ) -> Result<Option<DocumentSymbolResponse>> {
+        let Some(src) = self.doc_text(&params.text_document.uri) else {
+            return Ok(None);
+        };
+        let symbols = analyze::document_symbols(&src)
+            .into_iter()
+            .map(|s| to_document_symbol(&src, s))
+            .collect();
+        Ok(Some(DocumentSymbolResponse::Nested(symbols)))
     }
 
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {

@@ -76,10 +76,10 @@ export class GitPanel {
     });
 
     // 存檔後刷新狀態列與面板
-    editor.onSaved = () => {
+    editor.addSavedListener(() => {
       void this.refresh();
       if (document.body.classList.contains("tool-git")) void this.renderFiles();
-    };
+    });
   }
 
   async start(root: string): Promise<void> {

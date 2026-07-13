@@ -669,6 +669,193 @@ pub fn use_insert_edit(src: &str, fqn: &str) -> (u32, String) {
     }
 }
 
+/// File Structure / documentSymbol 用的階層符號。
+pub struct DocSymbol {
+    pub name: String,
+    /// 補充資訊：方法/函式的參數與回傳型別、屬性/常數的型別
+    pub detail: Option<String>,
+    /// class | interface | trait | enum | function | method | constructor |
+    /// property | const | case
+    pub kind: &'static str,
+    /// 整個宣告的 byte 範圍
+    pub start: usize,
+    pub end: usize,
+    /// 名稱本身的 byte 範圍（跳轉目標）
+    pub sel_start: usize,
+    pub sel_end: usize,
+    pub children: Vec<DocSymbol>,
+}
+
+/// 文件的階層結構：類別/介面/trait/enum 與其成員、頂層函式。
+pub fn document_symbols(src: &str) -> Vec<DocSymbol> {
+    let Some(tree) = parse(src) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    collect_doc_symbols(tree.root_node(), src.as_bytes(), &mut out);
+    out
+}
+
+fn collect_doc_symbols(node: Node, bytes: &[u8], out: &mut Vec<DocSymbol>) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match child.kind() {
+            "class_declaration" | "interface_declaration" | "trait_declaration"
+            | "enum_declaration" => {
+                let kind = match child.kind() {
+                    "interface_declaration" => "interface",
+                    "trait_declaration" => "trait",
+                    "enum_declaration" => "enum",
+                    _ => "class",
+                };
+                if let Some(mut sym) = named_symbol(child, bytes, kind) {
+                    if let Some(body) = child.child_by_field_name("body") {
+                        collect_doc_symbols(body, bytes, &mut sym.children);
+                    }
+                    out.push(sym);
+                }
+            }
+            "function_definition" => {
+                if let Some(mut sym) = named_symbol(child, bytes, "function") {
+                    sym.detail = callable_detail(child, bytes);
+                    out.push(sym);
+                }
+            }
+            "method_declaration" => {
+                if let Some(mut sym) = named_symbol(child, bytes, "method") {
+                    if sym.name == "__construct" {
+                        sym.kind = "constructor";
+                    }
+                    sym.detail = callable_detail(child, bytes);
+                    out.push(sym);
+                }
+            }
+            "property_declaration" => {
+                let ty = child
+                    .child_by_field_name("type")
+                    .map(|t| node_text(t, bytes));
+                let mut c = child.walk();
+                for el in child.named_children(&mut c) {
+                    if el.kind() != "property_element" {
+                        continue;
+                    }
+                    let Some(name_node) = el.named_child(0) else {
+                        continue;
+                    };
+                    out.push(DocSymbol {
+                        name: node_text(name_node, bytes),
+                        detail: ty.clone(),
+                        kind: "property",
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                        sel_start: name_node.start_byte(),
+                        sel_end: name_node.end_byte(),
+                        children: Vec::new(),
+                    });
+                }
+            }
+            "const_declaration" => {
+                let mut c = child.walk();
+                for el in child.named_children(&mut c) {
+                    if el.kind() != "const_element" {
+                        continue;
+                    }
+                    let Some(name_node) = el.named_child(0) else {
+                        continue;
+                    };
+                    out.push(DocSymbol {
+                        name: node_text(name_node, bytes),
+                        detail: None,
+                        kind: "const",
+                        start: child.start_byte(),
+                        end: child.end_byte(),
+                        sel_start: name_node.start_byte(),
+                        sel_end: name_node.end_byte(),
+                        children: Vec::new(),
+                    });
+                }
+            }
+            "enum_case" => {
+                if let Some(sym) = named_symbol(child, bytes, "case") {
+                    out.push(sym);
+                }
+            }
+            // namespace 本體、頂層 if 區塊等透明往下掃；函式本體不會進來
+            // （function/method 在上面已整個接走，不遞迴其 body）
+            _ => collect_doc_symbols(child, bytes, out),
+        }
+    }
+}
+
+/// 有 `name` field 的宣告 → DocSymbol 骨架。
+fn named_symbol(node: Node, bytes: &[u8], kind: &'static str) -> Option<DocSymbol> {
+    let name_node = node.child_by_field_name("name")?;
+    Some(DocSymbol {
+        name: node_text(name_node, bytes),
+        detail: None,
+        kind,
+        start: node.start_byte(),
+        end: node.end_byte(),
+        sel_start: name_node.start_byte(),
+        sel_end: name_node.end_byte(),
+        children: Vec::new(),
+    })
+}
+
+/// `(參數): 回傳型別`，多行參數壓成一行。
+fn callable_detail(node: Node, bytes: &[u8]) -> Option<String> {
+    let params = node
+        .child_by_field_name("parameters")
+        .map(|p| squash_ws(&node_text(p, bytes)))
+        .unwrap_or_else(|| "()".into());
+    let ret = node
+        .child_by_field_name("return_type")
+        .map(|r| format!(": {}", node_text(r, bytes)))
+        .unwrap_or_default();
+    Some(format!("{params}{ret}"))
+}
+
+#[cfg(test)]
+mod doc_symbol_tests {
+    use super::*;
+
+    #[test]
+    fn nested_class_members_and_top_level_function() {
+        let src = "<?php\nnamespace App;\nclass User {\n    public const ROLE = 'a';\n    private ?string $email = null;\n    public function __construct() {}\n    public function getName(int $x): string {\n        $f = function () { return 1; };\n        return 'n';\n    }\n}\nfunction helper(): void {}\n";
+        let syms = document_symbols(src);
+        assert_eq!(syms.len(), 2, "頂層應是 User 與 helper");
+        let user = &syms[0];
+        assert_eq!((user.name.as_str(), user.kind), ("User", "class"));
+        let kinds: Vec<_> = user.children.iter().map(|c| (c.name.as_str(), c.kind)).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("ROLE", "const"),
+                ("$email", "property"),
+                ("__construct", "constructor"),
+                ("getName", "method"),
+            ]
+        );
+        let get_name = &user.children[3];
+        assert_eq!(get_name.detail.as_deref(), Some("(int $x): string"));
+        assert!(get_name.children.is_empty(), "方法內的 closure 不應出現");
+        assert_eq!((syms[1].name.as_str(), syms[1].kind), ("helper", "function"));
+    }
+
+    #[test]
+    fn enum_and_interface() {
+        let src = "<?php\nenum Status: string {\n    case Active = 'a';\n    public function label(): string { return 'x'; }\n}\ninterface Nameable {\n    public function name(): string;\n}\n";
+        let syms = document_symbols(src);
+        assert_eq!((syms[0].name.as_str(), syms[0].kind), ("Status", "enum"));
+        assert_eq!(
+            syms[0].children.iter().map(|c| c.kind).collect::<Vec<_>>(),
+            vec!["case", "method"]
+        );
+        assert_eq!((syms[1].name.as_str(), syms[1].kind), ("Nameable", "interface"));
+        assert_eq!(syms[1].children[0].kind, "method");
+    }
+}
+
 #[cfg(test)]
 mod decl_info_tests {
     use super::*;

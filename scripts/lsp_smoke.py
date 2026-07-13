@@ -455,6 +455,32 @@ def main():
     check("inspections 偵測找不到的類別 NoSuchClass",
           any("找不到類別 App\\Http\\NoSuchClass" == m for m in messages), str(messages))
 
+    # 5e. documentSymbol：File Structure 面板的階層結構
+    struct_src = ("<?php\n\nnamespace App;\n\n"
+                  "class Widget\n{\n"
+                  "    public const SIZE = 10;\n"
+                  "    private string $label = '';\n"
+                  "    public function __construct() {}\n"
+                  "    public function render(int $depth): string\n    {\n"
+                  "        return str_repeat(' ', $depth) . $this->label;\n"
+                  "    }\n}\n\n"
+                  "function widget_helper(): void {}\n")
+    struct_uri = (FIXTURES / "Structure.php").as_uri()
+    lsp.send("textDocument/didOpen", {
+        "textDocument": {"uri": struct_uri, "languageId": "php", "version": 1, "text": struct_src},
+    }, notification=True)
+    syms = lsp.send("textDocument/documentSymbol", {"textDocument": {"uri": struct_uri}}) or []
+    top = [(s["name"], s["kind"]) for s in syms]
+    check("documentSymbol 頂層是 Widget(class=5) 與 widget_helper(function=12)",
+          top == [("Widget", 5), ("widget_helper", 12)], str(top))
+    members = [(c["name"], c["kind"]) for c in (syms[0].get("children") or [])] if syms else []
+    check("documentSymbol Widget 成員：const/property/constructor/method",
+          members == [("SIZE", 14), ("$label", 7), ("__construct", 9), ("render", 6)], str(members))
+    render = next((c for c in (syms[0].get("children") or []) if c["name"] == "render"), {}) if syms else {}
+    check("documentSymbol render 帶簽名 detail 與名稱 selectionRange",
+          render.get("detail") == "(int $depth): string"
+          and render.get("selectionRange", {}).get("start", {}).get("line") == 9, str(render))
+
     # 6. workspace/symbol
     syms = lsp.send("workspace/symbol", {"query": "slugify"})
     names = [s["name"] for s in (syms or [])]

@@ -229,7 +229,7 @@ export class Editor {
     this.renderTabLabel(tab);
     this.syncDirty();
     void this.refreshGitDiff(tab);
-    this.onSaved?.(tab.path);
+    for (const fn of this.savedListeners) fn(tab.path);
   }
 
   /** 設定面板「存檔時自動 Reformat Code」開啟時，存檔前先套用格式化。 */
@@ -262,8 +262,19 @@ export class Editor {
     this.close(tab);
   }
 
-  /** 存檔後回呼（Git 面板刷新狀態用）。 */
-  onSaved: ((path: string) => void) | null = null;
+  /** 存檔後回呼（Git 面板、結構面板刷新用）。 */
+  private savedListeners: ((path: string) => void)[] = [];
+
+  addSavedListener(fn: (path: string) => void): void {
+    this.savedListeners.push(fn);
+  }
+
+  /** 分頁切換回呼（結構面板跟隨目前檔案）。 */
+  private activatedListeners: ((path: string) => void)[] = [];
+
+  addActivatedListener(fn: (path: string) => void): void {
+    this.activatedListeners.push(fn);
+  }
 
   /** 單檔 git 行級變更 → gutter 標記；非 git repo 等錯誤靜默略過。 */
   private async refreshGitDiff(tab: Tab): Promise<void> {
@@ -413,6 +424,7 @@ export class Editor {
     this.editorEl.replaceChildren(tab.view.dom);
     tab.view.focus();
     this.statusEl.textContent = tab.path;
+    for (const fn of this.activatedListeners) fn(tab.path);
   }
 
   private close(tab: Tab): void {

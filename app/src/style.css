@@ -906,3 +906,57 @@ body.tool-git #git-panel { display: flex; }
 .diff-del { background: rgba(219, 92, 92, 0.16); color: #db5c5c; }
 .diff-hunk { color: #56b6c2; background: rgba(86, 182, 194, 0.08); }
 .diff-meta { color: var(--fg-dim); }
+
+/* ── File Structure 面板（Cmd+F12）───────────────── */
+#structure-panel {
+  grid-area: tool;
+  display: none;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  min-height: 0;
+  overflow: hidden;
+}
+body.tool-structure #structure-panel { display: flex; }
+#structure-header {
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--fg-dim);
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+#structure-file { margin-left: 8px; color: var(--fg); }
+#structure-tree { flex: 1; overflow: auto; padding: 4px 0; font-size: 13px; }
+.structure-empty { padding: 10px 12px; color: var(--fg-dim); }
+.structure-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.structure-row:hover { background: var(--bg-hover); }
+.structure-icon {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+  color: #1e1e1e;
+}
+.st-class { background: #3574f0; color: #fff; }
+.st-interface { background: #499c54; color: #fff; }
+.st-enum { background: #9876aa; color: #fff; }
+.st-method { background: #ffc66d; }
+.st-prop { background: #56b6c2; }
+.st-const { background: #db5c5c; color: #fff; }
+.structure-name { overflow: hidden; text-overflow: ellipsis; }
+.structure-detail {
+  color: var(--fg-dim);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
