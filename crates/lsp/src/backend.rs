@@ -502,6 +502,33 @@ fn to_document_symbol(src: &str, s: analyze::DocSymbol) -> DocumentSymbol {
     }
 }
 
+/// 刪除 `[start, end)` byte 範圍的 Quick Fix CodeAction。
+fn delete_action(
+    src: &str,
+    uri: &Url,
+    title: String,
+    start: usize,
+    end: usize,
+) -> CodeActionOrCommand {
+    let (sl, sc) = analyze::position_at(src, start);
+    let (el, ec) = analyze::position_at(src, end);
+    let edit = TextEdit {
+        range: Range::new(Position::new(sl, sc), Position::new(el, ec)),
+        new_text: String::new(),
+    };
+    let mut changes = std::collections::HashMap::new();
+    changes.insert(uri.clone(), vec![edit]);
+    CodeActionOrCommand::CodeAction(CodeAction {
+        title,
+        kind: Some(CodeActionKind::QUICKFIX),
+        edit: Some(WorkspaceEdit {
+            changes: Some(changes),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+
 /// inspections::Finding → LSP WARNING Diagnostic。
 fn finding_diagnostics(src: &str, findings: Vec<crate::inspections::Finding>) -> Vec<Diagnostic> {
     findings
@@ -930,45 +957,73 @@ impl LanguageServer for Backend {
             return Ok(extract_method_action(&src, &uri, start, end).map(|a| vec![a]));
         }
         let offset = start;
-        let Some(word) = analyze::word_at(&src, offset) else {
-            return Ok(None);
-        };
-        if word.access != Access::Bare {
-            return Ok(None);
+        let mut actions: Vec<CodeActionOrCommand> = Vec::new();
+
+        // Quick Fix：游標落在「未使用的導入」clause 所在行 → 移除該導入
+        for f in crate::inspections::unused_use_imports(&src) {
+            let line_start = src[..f.start].rfind('\n').map_or(0, |i| i + 1);
+            let line_end = src[f.start..].find('\n').map_or(src.len(), |i| f.start + i);
+            if !(line_start..=line_end).contains(&offset) {
+                continue;
+            }
+            let (s, e) = analyze::remove_import_edit(&src, (f.start, f.end));
+            actions.push(delete_action(&src, &uri, format!("移除{}", f.message), s, e));
         }
-        let scope = analyze::scope_at(&src, offset);
-        let uses = analyze::use_map(&src);
-        let resolved = analyze::resolve_class(&word.qualified, &scope.namespace, &uses);
-        if !self.index.find_by_fqn(&resolved).is_empty() {
-            return Ok(None); // 已經能正確解析，不用 import
+
+        // Quick Fix：游標落在「未使用的變數」上 → 刪除賦值（右側有呼叫就保留右側）
+        for f in crate::inspections::unused_variables(&src) {
+            if !(f.start..=f.end).contains(&offset) {
+                continue;
+            }
+            let Some((s, e, kept)) = analyze::remove_assignment_edit(&src, f.start) else {
+                continue;
+            };
+            let title = if kept {
+                format!("移除{}（保留右側呼叫）", f.message)
+            } else {
+                format!("移除{}", f.message)
+            };
+            actions.push(delete_action(&src, &uri, title, s, e));
         }
-        let candidates: Vec<Symbol> = self
-            .index
-            .find_by_name(&word.word)
-            .into_iter()
-            .map(|(_, s)| s)
-            .filter(|s| TYPE_KINDS.contains(&s.kind))
-            .collect();
-        if candidates.is_empty() {
-            return Ok(None);
-        }
-        let mut actions = Vec::new();
-        for sym in candidates.iter().take(5) {
-            let (line, new_text) = analyze::use_insert_edit(&src, &sym.fqn);
-            let ins = Position::new(line, 0);
-            let mut changes = std::collections::HashMap::new();
-            changes.insert(uri.clone(), vec![TextEdit { range: Range::new(ins, ins), new_text }]);
-            actions.push(CodeActionOrCommand::CodeAction(CodeAction {
-                title: format!("Import {}", sym.fqn),
-                kind: Some(CodeActionKind::QUICKFIX),
-                edit: Some(WorkspaceEdit {
-                    changes: Some(changes),
+
+        // Import 建議：游標下是解析不到的裸名稱 → 插入 use 導入
+        'import: {
+            let Some(word) = analyze::word_at(&src, offset) else {
+                break 'import;
+            };
+            if word.access != Access::Bare {
+                break 'import;
+            }
+            let scope = analyze::scope_at(&src, offset);
+            let uses = analyze::use_map(&src);
+            let resolved = analyze::resolve_class(&word.qualified, &scope.namespace, &uses);
+            if !self.index.find_by_fqn(&resolved).is_empty() {
+                break 'import; // 已經能正確解析，不用 import
+            }
+            let candidates: Vec<Symbol> = self
+                .index
+                .find_by_name(&word.word)
+                .into_iter()
+                .map(|(_, s)| s)
+                .filter(|s| TYPE_KINDS.contains(&s.kind))
+                .collect();
+            for sym in candidates.iter().take(5) {
+                let (line, new_text) = analyze::use_insert_edit(&src, &sym.fqn);
+                let ins = Position::new(line, 0);
+                let mut changes = std::collections::HashMap::new();
+                changes.insert(uri.clone(), vec![TextEdit { range: Range::new(ins, ins), new_text }]);
+                actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                    title: format!("Import {}", sym.fqn),
+                    kind: Some(CodeActionKind::QUICKFIX),
+                    edit: Some(WorkspaceEdit {
+                        changes: Some(changes),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            }));
+                }));
+            }
         }
-        Ok(Some(actions))
+        Ok((!actions.is_empty()).then_some(actions))
     }
 
     async fn prepare_rename(

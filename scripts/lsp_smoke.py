@@ -481,6 +481,50 @@ def main():
           render.get("detail") == "(int $depth): string"
           and render.get("selectionRange", {}).get("start", {}).get("line") == 9, str(render))
 
+    # 5f. Quick Fix：移除未使用導入/變數、Import 建議
+    qf_src = ("<?php\n\nnamespace App\\Http;\n\n"
+              "use App\\Models\\User;\n"
+              "use App\\Models\\Post;\n\n"
+              "class QuickFixMe\n{\n"
+              "    public function run(): void\n    {\n"
+              "        $dead = 1 + 2;\n"
+              "        $keep = new User();\n"
+              "        $keep->getName();\n"
+              "    }\n}\n")
+    qf_uri = (FIXTURES / "QuickFix.php").as_uri()
+    lsp.send("textDocument/didOpen", {
+        "textDocument": {"uri": qf_uri, "languageId": "php", "version": 1, "text": qf_src},
+    }, notification=True)
+    qdoc = {"textDocument": {"uri": qf_uri}, "context": {"diagnostics": []}}
+    # 游標放在未使用的 use Post 行上
+    p = pos(qf_src, "use App\\Models\\Post", 8)
+    acts = lsp.send("textDocument/codeAction", {**qdoc, "range": {"start": p, "end": p}}) or []
+    fix = next((a for a in acts if "移除未使用的導入 Post" in a.get("title", "")), None)
+    check("codeAction 提供移除未使用的導入 Post", bool(fix), str([a.get("title") for a in acts]))
+    edits = list((fix or {}).get("edit", {}).get("changes", {}).values())
+    check("移除導入的編輯刪掉整行 use",
+          bool(edits) and edits[0][0]["newText"] == ""
+          and edits[0][0]["range"]["start"] == {"line": 5, "character": 0}
+          and edits[0][0]["range"]["end"] == {"line": 6, "character": 0}, str(edits))
+    # 游標放在未使用變數 $dead 上
+    p = pos(qf_src, "$dead", 2)
+    acts = lsp.send("textDocument/codeAction", {**qdoc, "range": {"start": p, "end": p}}) or []
+    fix = next((a for a in acts if "移除未使用的變數 $dead" in a.get("title", "")), None)
+    check("codeAction 提供移除未使用的變數 $dead（整行刪除）", bool(fix),
+          str([a.get("title") for a in acts]))
+    # Import 建議仍在：游標放在解析不到的類別名上
+    qf2_src = qf_src.replace("$dead = 1 + 2;", "$m = Model::query();")
+    lsp.send("textDocument/didChange", {
+        "textDocument": {"uri": qf_uri, "version": 2},
+        "contentChanges": [{"text": qf2_src}],
+    }, notification=True)
+    p = pos(qf2_src, "Model::", 2)
+    acts = lsp.send("textDocument/codeAction",
+                    {**qdoc, "range": {"start": p, "end": p}}) or []
+    check("codeAction 提供 Import Acme\\Orm\\Model 建議",
+          any(a.get("title") == "Import Acme\\Orm\\Model" for a in acts),
+          str([a.get("title") for a in acts]))
+
     # 6. workspace/symbol
     syms = lsp.send("workspace/symbol", {"query": "slugify"})
     names = [s["name"] for s in (syms or [])]

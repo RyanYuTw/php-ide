@@ -815,6 +815,127 @@ fn callable_detail(node: Node, bytes: &[u8]) -> Option<String> {
     Some(format!("{params}{ret}"))
 }
 
+/// 「移除未使用的導入」的刪除範圍。`clause` 是 use clause 的 byte 範圍。
+/// 整行只有這一條 import 就刪整行；group use 成員則連相鄰逗號一起刪。
+pub fn remove_import_edit(src: &str, clause: (usize, usize)) -> (usize, usize) {
+    let (start, end) = clause;
+    let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = src[start..].find('\n').map_or(src.len(), |i| start + i);
+    let line = &src[line_start..line_end];
+    let t = line.trim();
+    if t.starts_with("use ") && t.ends_with(';') && !t.contains('{') {
+        // 獨立的一行 use（含 `use A, B;` 只有單一 clause 的情況）
+        let del_end = if line_end < src.len() { line_end + 1 } else { line_end };
+        return (line_start, del_end);
+    }
+    // group use 成員：吃掉後面的逗號與空白，否則吃掉前面的逗號
+    let bytes = src.as_bytes();
+    let mut e = end;
+    while e < bytes.len() && (bytes[e] as char).is_whitespace() {
+        e += 1;
+    }
+    if e < bytes.len() && bytes[e] == b',' {
+        e += 1;
+        while e < bytes.len() && bytes[e] == b' ' {
+            e += 1;
+        }
+        return (start, e);
+    }
+    let mut s = start;
+    while s > 0 && (bytes[s - 1] as char).is_whitespace() {
+        s -= 1;
+    }
+    if s > 0 && bytes[s - 1] == b',' {
+        s -= 1;
+    }
+    (s, end)
+}
+
+/// 「移除未使用的變數」的編輯：`var_start` 是賦值左側 `$x` 的起點。
+/// 右側含呼叫（可能有副作用）就只刪 `$x = `，否則刪整個敘述（含整行）。
+/// 回傳 (刪除起點, 刪除終點, 是否保留右側)。
+pub fn remove_assignment_edit(src: &str, var_start: usize) -> Option<(usize, usize, bool)> {
+    let tree = parse(src)?;
+    let mut node = tree
+        .root_node()
+        .named_descendant_for_byte_range(var_start, var_start + 1)?;
+    let assign = loop {
+        if node.kind() == "assignment_expression" {
+            break node;
+        }
+        node = node.parent()?;
+    };
+    let right = assign.child_by_field_name("right")?;
+    if subtree_has_call(right) {
+        return Some((assign.start_byte(), right.start_byte(), true));
+    }
+    // 刪整個敘述；若敘述獨占一行，連縮排與換行一起刪
+    let stmt = assign.parent().filter(|p| p.kind() == "expression_statement")?;
+    let (start, end) = (stmt.start_byte(), stmt.end_byte());
+    let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = src[start..].find('\n').map_or(src.len(), |i| start + i);
+    if src[line_start..start].trim().is_empty() && src[end..line_end].trim().is_empty() {
+        let del_end = if line_end < src.len() { line_end + 1 } else { line_end };
+        return Some((line_start, del_end, false));
+    }
+    Some((start, end, false))
+}
+
+fn subtree_has_call(node: Node) -> bool {
+    if matches!(
+        node.kind(),
+        "function_call_expression" | "member_call_expression" | "scoped_call_expression"
+            | "object_creation_expression" | "nullsafe_member_call_expression"
+    ) {
+        return true;
+    }
+    let mut cursor = node.walk();
+    let found = node.children(&mut cursor).any(subtree_has_call);
+    found
+}
+
+#[cfg(test)]
+mod quickfix_tests {
+    use super::*;
+
+    #[test]
+    fn removes_whole_use_line() {
+        let src = "<?php\nnamespace A;\nuse App\\Models\\Post;\nuse App\\Models\\User;\n$u = new User();\n";
+        let clause_start = src.find("App\\Models\\Post").unwrap();
+        let (s, e) = remove_import_edit(src, (clause_start, clause_start + "App\\Models\\Post".len()));
+        assert_eq!(&src[s..e], "use App\\Models\\Post;\n");
+    }
+
+    #[test]
+    fn removes_group_use_member_with_comma() {
+        let src = "<?php\nuse App\\Models\\{User, Post};\nnew User();\n";
+        let start = src.find("Post").unwrap();
+        let (s, e) = remove_import_edit(src, (start, start + 4));
+        assert_eq!(&src[s..e], ", Post", "{}", &src[s..e]);
+        let start = src.find("User").unwrap();
+        let (s, e) = remove_import_edit(src, (start, start + 4));
+        assert_eq!(&src[s..e], "User, ");
+    }
+
+    #[test]
+    fn removes_assignment_statement_whole_line() {
+        let src = "<?php\nfunction f() {\n    $dead = 1 + 2;\n    echo 'hi';\n}\n";
+        let var = src.find("$dead").unwrap();
+        let (s, e, kept) = remove_assignment_edit(src, var).unwrap();
+        assert!(!kept);
+        assert_eq!(&src[s..e], "    $dead = 1 + 2;\n");
+    }
+
+    #[test]
+    fn keeps_rhs_call_with_side_effects() {
+        let src = "<?php\nfunction f() {\n    $dead = doWork(1);\n}\n";
+        let var = src.find("$dead").unwrap();
+        let (s, e, kept) = remove_assignment_edit(src, var).unwrap();
+        assert!(kept);
+        assert_eq!(&src[s..e], "$dead = ");
+    }
+}
+
 #[cfg(test)]
 mod doc_symbol_tests {
     use super::*;
