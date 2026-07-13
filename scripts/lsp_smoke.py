@@ -415,6 +415,46 @@ def main():
           (help2 or {}).get("activeParameter") == 1
           and params2 == ["string $key", "mixed $default = null"], str(help2))
 
+    # 5d. 更多 Inspections：未使用 use 導入、回傳型別不符、未定義類別
+    insp2_src = ("<?php\n\nnamespace App\\Http;\n\n"
+                 "use App\\Models\\User;\n"
+                 "use App\\Models\\Post;\n"
+                 "use DateTime;\n\n"
+                 "class MoreInspections\n{\n"
+                 "    public function count(): int\n    {\n"
+                 "        return \"not a number\";\n"
+                 "    }\n"
+                 "    public function nothing(): void\n    {\n"
+                 "        return 42;\n"
+                 "    }\n"
+                 "    public function ok(): float\n    {\n"
+                 "        return 3;\n"
+                 "    }\n"
+                 "    public function make(): void\n    {\n"
+                 "        $u = new User();\n"
+                 "        $u->getName();\n"
+                 "        $d = new DateTime();\n"
+                 "        $d->format('Y');\n"
+                 "        $x = new NoSuchClass();\n"
+                 "        $x->boom();\n"
+                 "    }\n}\n")
+    insp2_uri = (FIXTURES / "MoreInspections.php").as_uri()
+    lsp.send("textDocument/didOpen", {
+        "textDocument": {"uri": insp2_uri, "languageId": "php", "version": 1, "text": insp2_src},
+    }, notification=True)
+    messages = [d["message"] for d in lsp.wait_diagnostics(insp2_uri)]
+    check("inspections 偵測未使用的導入 Post", any("未使用的導入 Post" == m for m in messages), str(messages))
+    check("inspections 不誤報有使用的導入 User/DateTime",
+          not any("User" in m or "DateTime" in m for m in messages), str(messages))
+    check("inspections 偵測回傳型別不符（int 卻回傳 string）",
+          any("宣告 int 卻回傳 string" in m for m in messages), str(messages))
+    check("inspections 偵測 void 函式回傳值",
+          any("void" in m and "不應回傳值" in m for m in messages), str(messages))
+    check("inspections 不誤報 float 回傳 int 字面值（拓寬合法）",
+          not any("float" in m for m in messages), str(messages))
+    check("inspections 偵測找不到的類別 NoSuchClass",
+          any("找不到類別 App\\Http\\NoSuchClass" == m for m in messages), str(messages))
+
     # 6. workspace/symbol
     syms = lsp.send("workspace/symbol", {"query": "slugify"})
     names = [s["name"] for s in (syms or [])]

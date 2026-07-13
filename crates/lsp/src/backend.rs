@@ -43,7 +43,8 @@ impl Backend {
         self.docs.insert(uri, text);
     }
 
-    /// tree-sitter 語法錯誤 + inspections（未使用變數、未定義方法呼叫）→ publishDiagnostics。
+    /// tree-sitter 語法錯誤 + inspections（未使用變數、未使用 use 導入、
+    /// 回傳型別不符、未定義類別、未定義方法呼叫）→ publishDiagnostics。
     /// inspections 建立在語法樹上，語法有錯誤時樹不可靠，只送語法錯誤本身、不跑 inspections。
     async fn publish_syntax_diagnostics(&self, uri: Url) {
         let Some(src) = self.docs.get(&uri).map(|d| d.clone()) else {
@@ -65,27 +66,102 @@ impl Backend {
             })
             .collect();
         if syntax_errors.is_empty() {
-            diagnostics.extend(self.unused_variable_diagnostics(&src));
+            diagnostics.extend(finding_diagnostics(&src, crate::inspections::unused_variables(&src)));
+            diagnostics.extend(finding_diagnostics(&src, crate::inspections::unused_use_imports(&src)));
+            diagnostics.extend(finding_diagnostics(&src, crate::inspections::return_type_mismatches(&src)));
+            diagnostics.extend(self.undefined_class_diagnostics(&src));
             diagnostics.extend(self.undefined_method_diagnostics(&src));
         }
         self.client.publish_diagnostics(uri, diagnostics, None).await;
     }
 
-    fn unused_variable_diagnostics(&self, src: &str) -> Vec<Diagnostic> {
-        crate::inspections::unused_variables(src)
-            .into_iter()
-            .map(|f| {
-                let (sl, sc) = analyze::position_at(src, f.start);
-                let (el, ec) = analyze::position_at(src, f.end);
-                Diagnostic {
-                    range: Range::new(Position::new(sl, sc), Position::new(el, ec)),
-                    severity: Some(DiagnosticSeverity::WARNING),
-                    source: Some("phpls".into()),
-                    message: f.message,
-                    ..Default::default()
+    /// 檔案中引用了索引裡不存在、也不是 PHP 內建的類別
+    /// （new X / X:: / extends / implements / instanceof / 類內 use Trait）。
+    fn undefined_class_diagnostics(&self, src: &str) -> Vec<Diagnostic> {
+        let Some(tree) = analyze::parse(src) else {
+            return Vec::new();
+        };
+        let uses = analyze::use_map(src);
+        let mut out = Vec::new();
+        self.walk_class_refs(tree.root_node(), src, &uses, &mut out);
+        out
+    }
+
+    fn walk_class_refs(
+        &self,
+        node: tree_sitter::Node,
+        src: &str,
+        uses: &std::collections::HashMap<String, String>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        match node.kind() {
+            "object_creation_expression" => {
+                if let Some(n) = node.named_child(0) {
+                    self.check_class_ref(n, src, uses, out);
                 }
-            })
-            .collect()
+            }
+            "scoped_call_expression" | "class_constant_access_expression" => {
+                if let Some(n) = node.child_by_field_name("scope").or_else(|| node.named_child(0)) {
+                    self.check_class_ref(n, src, uses, out);
+                }
+            }
+            "base_clause" | "class_interface_clause" | "use_declaration" => {
+                let mut cursor = node.walk();
+                for child in node.named_children(&mut cursor) {
+                    self.check_class_ref(child, src, uses, out);
+                }
+            }
+            "binary_expression" => {
+                let is_instanceof = (0..node.child_count()).any(|i| {
+                    node.child(i)
+                        .map(|c| !c.is_named() && c.utf8_text(src.as_bytes()) == Ok("instanceof"))
+                        .unwrap_or(false)
+                });
+                if is_instanceof {
+                    if let Some(right) = node.child_by_field_name("right") {
+                        self.check_class_ref(right, src, uses, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            self.walk_class_refs(child, src, uses, out);
+        }
+    }
+
+    fn check_class_ref(
+        &self,
+        name_node: tree_sitter::Node,
+        src: &str,
+        uses: &std::collections::HashMap<String, String>,
+        out: &mut Vec<Diagnostic>,
+    ) {
+        if !matches!(name_node.kind(), "name" | "qualified_name") {
+            return; // 動態類名（$class）、匿名類別等不判斷
+        }
+        let raw = name_node.utf8_text(src.as_bytes()).unwrap_or_default();
+        if matches!(raw, "self" | "static" | "parent" | "class") {
+            return;
+        }
+        let ns = analyze::scope_at(src, name_node.start_byte()).namespace;
+        let fqn = analyze::resolve_class(raw, &ns, uses);
+        if self.index.class_info(&fqn).is_some() {
+            return;
+        }
+        if !fqn.contains('\\') && is_builtin_class(&fqn) {
+            return;
+        }
+        let (sl, sc) = analyze::position_at(src, name_node.start_byte());
+        let (el, ec) = analyze::position_at(src, name_node.end_byte());
+        out.push(Diagnostic {
+            range: Range::new(Position::new(sl, sc), Position::new(el, ec)),
+            severity: Some(DiagnosticSeverity::WARNING),
+            source: Some("phpls".into()),
+            message: format!("找不到類別 {fqn}"),
+            ..Default::default()
+        });
     }
 
     /// 呼叫類別上不存在的方法（`$var->foo()` / `Class::foo()`）。只在能可靠解析出
@@ -390,6 +466,72 @@ const WORD_KINDS: &[SymbolKind] = &[
 /// 選取的敘述抽取為新的 private method，原處換成 `$this->extracted(...)`。
 /// 選取範圍內出現的 `$變數`（除了 `$this`）當成新方法的參數；不處理選取範圍
 /// 計算出、選取範圍之後還會用到的區域變數（回傳值），這種情況需使用者自行調整。
+/// inspections::Finding → LSP WARNING Diagnostic。
+fn finding_diagnostics(src: &str, findings: Vec<crate::inspections::Finding>) -> Vec<Diagnostic> {
+    findings
+        .into_iter()
+        .map(|f| {
+            let (sl, sc) = analyze::position_at(src, f.start);
+            let (el, ec) = analyze::position_at(src, f.end);
+            Diagnostic {
+                range: Range::new(Position::new(sl, sc), Position::new(el, ec)),
+                severity: Some(DiagnosticSeverity::WARNING),
+                source: Some("phpls".into()),
+                message: f.message,
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
+/// 常見 PHP 內建/擴充類別（無 namespace）。索引裡沒有但屬於這份清單就不報
+/// 「找不到類別」，寧可漏報也不誤報。
+fn is_builtin_class(name: &str) -> bool {
+    const BUILTIN_CLASSES: &[&str] = &[
+        // 核心
+        "stdClass", "Closure", "Generator", "Fiber", "WeakMap", "WeakReference", "Attribute",
+        "Stringable", "Traversable", "Iterator", "IteratorAggregate", "ArrayAccess", "Countable",
+        "Serializable", "JsonSerializable", "UnitEnum", "BackedEnum", "SensitiveParameter",
+        "Override", "AllowDynamicProperties", "ReturnTypeWillChange", "Deprecated",
+        // 錯誤與例外
+        "Throwable", "Exception", "Error", "TypeError", "ValueError", "ArgumentCountError",
+        "ArithmeticError", "DivisionByZeroError", "ParseError", "CompileError", "AssertionError",
+        "UnhandledMatchError", "ErrorException", "RuntimeException", "LogicException",
+        "InvalidArgumentException", "OutOfRangeException", "OutOfBoundsException",
+        "LengthException", "DomainException", "RangeException", "UnexpectedValueException",
+        "BadFunctionCallException", "BadMethodCallException", "OverflowException",
+        "UnderflowException", "JsonException",
+        // 日期時間
+        "DateTime", "DateTimeImmutable", "DateTimeInterface", "DateTimeZone", "DateInterval",
+        "DatePeriod",
+        // SPL
+        "ArrayObject", "ArrayIterator", "SplStack", "SplQueue", "SplObjectStorage",
+        "SplFixedArray", "SplPriorityQueue", "SplHeap", "SplMinHeap", "SplMaxHeap",
+        "SplDoublyLinkedList", "SplFileInfo", "SplFileObject", "SplTempFileObject",
+        "SplSubject", "SplObserver", "DirectoryIterator", "FilesystemIterator",
+        "RecursiveDirectoryIterator", "RecursiveIteratorIterator", "RecursiveArrayIterator",
+        "IteratorIterator", "CallbackFilterIterator", "FilterIterator", "LimitIterator",
+        "AppendIterator", "MultipleIterator", "NoRewindIterator", "CachingIterator",
+        "InfiniteIterator", "EmptyIterator", "GlobIterator", "RegexIterator",
+        "OuterIterator", "RecursiveIterator", "SeekableIterator",
+        // Reflection
+        "ReflectionClass", "ReflectionObject", "ReflectionMethod", "ReflectionFunction",
+        "ReflectionProperty", "ReflectionParameter", "ReflectionNamedType", "ReflectionUnionType",
+        "ReflectionIntersectionType", "ReflectionAttribute", "ReflectionEnum",
+        "ReflectionEnumBackedCase", "ReflectionException", "ReflectionClassConstant",
+        // 常見擴充
+        "PDO", "PDOStatement", "PDOException", "mysqli", "mysqli_result", "mysqli_stmt",
+        "mysqli_sql_exception", "DOMDocument", "DOMElement", "DOMNode", "DOMNodeList",
+        "DOMXPath", "DOMAttr", "DOMText", "DOMException", "SimpleXMLElement",
+        "SimpleXMLIterator", "XMLReader", "XMLWriter", "CurlHandle", "CurlMultiHandle",
+        "CURLFile", "finfo", "Phar", "PharData", "ZipArchive", "GdImage", "Redis", "Memcached",
+        "SessionHandler", "SessionHandlerInterface", "SoapClient", "SoapServer", "SoapFault",
+        "NumberFormatter", "IntlDateFormatter", "Collator", "Locale", "MessageFormatter",
+        "Transliterator", "IntlTimeZone", "IntlCalendar", "IntlChar", "IntlBreakIterator",
+    ];
+    BUILTIN_CLASSES.iter().any(|b| b.eq_ignore_ascii_case(name))
+}
+
 fn extract_method_action(src: &str, uri: &Url, start: usize, end: usize) -> Option<CodeActionOrCommand> {
     let (func_start, func_end) = analyze::enclosing_function(src, start, end)?;
     if start < func_start || end > func_end {
