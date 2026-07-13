@@ -1285,3 +1285,45 @@ body.tool-bookmarks #bookmarks-panel { display: flex; }
   margin: 0 2px;
   cursor: pointer;
 }
+
+/* ── Run Configurations 工具列 ───────────────── */
+#tabs-row {
+  display: flex;
+  align-items: stretch;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+#tabs-row #tabs {
+  flex: 1;
+  min-width: 0;
+  border-bottom: none;
+}
+#run-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  flex: none;
+  border-left: 1px solid var(--border);
+}
+#run-select {
+  max-width: 160px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--fg);
+  font-size: 12px;
+  padding: 2px 4px;
+}
+#run-bar button {
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 4px;
+}
+#run-bar button:hover { color: var(--fg); }
+#run-exec { color: #499c54 !important; }
+#run-exec:hover { color: #5fbf6c !important; }

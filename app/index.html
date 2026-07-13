@@ -27,7 +27,15 @@
         <div id="filetree"></div>
       </aside>
       <div id="main">
-        <div id="tabs"></div>
+        <div id="tabs-row">
+          <div id="tabs"></div>
+          <div id="run-bar">
+            <select id="run-select" title="執行設定"></select>
+            <button id="run-exec" title="在終端機執行選取的設定">▶</button>
+            <button id="run-add" title="新增執行設定">＋</button>
+            <button id="run-del" title="刪除選取的設定">－</button>
+          </div>
+        </div>
         <div id="editor"></div>
         <div id="status-bar"><span class="status-left"><span id="status-lsp">LSP：未啟動</span><span id="status-git" title="Git：點擊 commit"></span></span><span id="status-file"></span></div>
       </div>

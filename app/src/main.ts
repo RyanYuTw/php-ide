@@ -15,6 +15,7 @@ import { LspClient } from "./lsp/client";
 import { PhpUnitPanel } from "./phpunit";
 import { PluginManager } from "./plugins";
 import { QuickOpen } from "./quickopen";
+import { RunConfigBar } from "./runconfig";
 import { syncClassOnFileRename } from "./renameclass";
 import { TextSearch } from "./search";
 import { SettingsPanel } from "./settings";
@@ -49,6 +50,7 @@ new DbPanel();
 const todoPanel = new TodoPanel(editor);
 new HistoryPanel(editor);
 const bookmarksPanel = new BookmarksPanel(editor);
+const runConfigBar = new RunConfigBar();
 new SettingsPanel();
 const statusLsp = document.getElementById("status-lsp")!;
 
@@ -63,6 +65,7 @@ async function openFolder(root: string): Promise<void> {
   phpunitPanel.setRoot(root);
   todoPanel.setRoot(root);
   bookmarksPanel.setRoot(root);
+  runConfigBar.setRoot(root);
   void gitPanel.start(root).catch(() => {});
   void terminal.start(root).catch((e) => console.error("PTY 啟動失敗", e));
   void chat.start(root).catch((e) => console.error("Claude sidecar 啟動失敗", e));
