@@ -15,6 +15,7 @@
         <button id="structure-toggle" class="activity-btn" title="檔案結構 (⌘F12)">☰</button>
         <button id="db-toggle" class="activity-btn" title="資料庫">🛢</button>
         <button id="todo-toggle" class="activity-btn" title="TODO">☑</button>
+        <button id="history-toggle" class="activity-btn" title="本地歷史">🕘</button>
         <button id="chat-toggle" class="activity-btn" title="Claude 助手">✳</button>
         <button id="settings-toggle" class="activity-btn activity-btn-bottom" title="設定">⚙</button>
       </nav>
@@ -75,6 +76,11 @@
       <aside id="structure-panel">
         <div id="structure-header">結構<span id="structure-file"></span></div>
         <div id="structure-tree"></div>
+      </aside>
+      <aside id="history-panel">
+        <div id="history-header">本地歷史<span id="history-file"></span></div>
+        <div id="history-list"></div>
+        <div id="history-diff"></div>
       </aside>
       <aside id="todo-panel">
         <div id="todo-header">TODO<span class="git-spacer"></span><button id="todo-refresh" title="重新掃描">⟳</button></div>

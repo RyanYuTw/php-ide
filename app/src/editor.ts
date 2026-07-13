@@ -227,7 +227,10 @@ export class Editor {
     if (getSettings().formatOnSave && tab.path.endsWith(".php") && this.lsp.ready) {
       await this.formatBeforeSave(tab);
     }
-    await invoke("write_file", { path: tab.path, content: tab.view.state.doc.toString() });
+    const content = tab.view.state.doc.toString();
+    await invoke("write_file", { path: tab.path, content });
+    // Local History 快照失敗不影響存檔
+    void invoke("history_snapshot", { path: tab.path, content }).catch(() => {});
     tab.dirty = false;
     this.renderTabLabel(tab);
     this.syncDirty();
@@ -253,6 +256,17 @@ export class Editor {
   }
 
   /** Cmd+Shift+S：所有 dirty 分頁一次存檔。 */
+  /** 整檔覆寫（Local History 還原用）：開啟中的分頁走 dispatch 並存檔，否則直接寫磁碟。 */
+  async replaceContent(path: string, text: string): Promise<void> {
+    const tab = this.tabs.get(path);
+    if (tab) {
+      tab.view.dispatch({ changes: { from: 0, to: tab.view.state.doc.length, insert: text } });
+      await this.saveTab(tab);
+    } else {
+      await invoke("write_file", { path, content: text });
+    }
+  }
+
   async saveAll(): Promise<void> {
     for (const tab of this.tabs.values()) await this.saveTab(tab);
   }

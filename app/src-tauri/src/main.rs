@@ -3,6 +3,7 @@
 mod db;
 mod debug;
 mod git;
+mod history;
 mod lsp;
 mod phpunit;
 mod plugins;
@@ -391,6 +392,10 @@ fn main() {
             db::db_disconnect,
             db::db_tables,
             db::db_query,
+            history::history_snapshot,
+            history::history_list,
+            history::history_read,
+            history::history_diff,
             git::git_branch,
             git::git_status,
             git::git_diff_file,

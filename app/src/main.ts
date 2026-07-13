@@ -9,6 +9,7 @@ import { DebugPanel } from "./debugpanel";
 import { Editor } from "./editor";
 import { FileTree } from "./filetree";
 import { GitPanel } from "./git";
+import { HistoryPanel } from "./history";
 import { LspClient } from "./lsp/client";
 import { PhpUnitPanel } from "./phpunit";
 import { PluginManager } from "./plugins";
@@ -45,6 +46,7 @@ const phpunitPanel = new PhpUnitPanel(editor);
 new StructurePanel(editor, lsp);
 new DbPanel();
 const todoPanel = new TodoPanel(editor);
+new HistoryPanel(editor);
 new SettingsPanel();
 const statusLsp = document.getElementById("status-lsp")!;
 
