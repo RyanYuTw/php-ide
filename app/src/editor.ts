@@ -2,7 +2,7 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { php } from "@codemirror/lang-php";
 import { bladeCompletionSource, bladeHighlight, isBladePath } from "./blade";
-import { bracketMatching, indentUnit } from "@codemirror/language";
+import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentUnit } from "@codemirror/language";
 import { type Diagnostic, lintGutter, setDiagnostics } from "@codemirror/lint";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { EditorState, RangeSet, StateEffect, StateField } from "@codemirror/state";
@@ -400,6 +400,16 @@ export class Editor {
     const extensions = [
       lineNumbers(),
       ...gitGutter,
+      // 程式碼折疊：箭頭 gutter + Cmd+Alt+[ / ] 折疊展開（foldKeymap）
+      codeFolding({ placeholderText: "…" }),
+      foldGutter({
+        markerDOM: (open) => {
+          const s = document.createElement("span");
+          s.className = "cm-fold-marker";
+          s.textContent = open ? "▾" : "▸";
+          return s;
+        },
+      }),
       highlightActiveLine(),
       // 多游標：Alt+點擊新增游標、Alt+拖曳矩形選取、Cmd+D 選取下一個相同字詞（searchKeymap）
       EditorState.allowMultipleSelections.of(true),
@@ -426,6 +436,7 @@ export class Editor {
         ...defaultKeymap,
         ...historyKeymap,
         ...searchKeymap,
+        ...foldKeymap,
       ]),
       oneDark,
       EditorView.updateListener.of((update) => {

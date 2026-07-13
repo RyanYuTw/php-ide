@@ -1265,3 +1265,23 @@ body.tool-bookmarks #bookmarks-panel { display: flex; }
 }
 .bookmarks-row:hover .bookmarks-del { visibility: visible; }
 .bookmarks-del:hover { color: #db5c5c; }
+
+/* ── 程式碼折疊 ───────────────── */
+.cm-fold-marker {
+  display: inline-block;
+  width: 12px;
+  cursor: pointer;
+  color: var(--fg-dim);
+  text-align: center;
+  font-size: 11px;
+}
+.cm-fold-marker:hover { color: var(--fg); }
+.cm-foldPlaceholder {
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--fg-dim);
+  padding: 0 6px;
+  margin: 0 2px;
+  cursor: pointer;
+}
