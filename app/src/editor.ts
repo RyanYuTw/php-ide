@@ -22,6 +22,7 @@ import {
 import { oneDark } from "@codemirror/theme-one-dark";
 import { invoke } from "@tauri-apps/api/core";
 
+import { bookmarks } from "./bookmarks";
 import { breakpoints } from "./breakpoints";
 
 import { LspClient, pathToUri, uriToPath } from "./lsp/client";
@@ -149,6 +150,26 @@ const gitGutter = [
   }),
 ];
 
+// ── 書籤行標記（F3 切換，store 在 bookmarks.ts）──────
+const bookmarkEffect = StateEffect.define<{ pos: number; on: boolean }>({
+  map: (val, mapping) => ({ pos: mapping.mapPos(val.pos), on: val.on }),
+});
+const bookmarkLineDeco = Decoration.line({ class: "cm-bookmark-line" });
+const bookmarkField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    deco = deco.map(tr.changes);
+    for (const e of tr.effects) {
+      if (!e.is(bookmarkEffect)) continue;
+      const pos = tr.state.doc.lineAt(e.value.pos).from;
+      deco = deco.update({ filter: (from) => from !== pos });
+      if (e.value.on) deco = deco.update({ add: [bookmarkLineDeco.range(pos)] });
+    }
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
 // ── 執行中行高亮 ────────────────────────────────────
 const debugLineEffect = StateEffect.define<number | null>(); // 行首 pos 或 null 清除
 const debugLineDeco = Decoration.line({ class: "cm-debug-line" });
@@ -177,6 +198,12 @@ export class Editor {
     lsp.onNotification("textDocument/publishDiagnostics", (params) =>
       this.onDiagnostics(params as PublishDiagnosticsParams)
     );
+    // 書籤增減（F3 或面板刪除）反映到已開分頁的行標記
+    bookmarks.onChange((path, line, on) => {
+      const tab = this.tabs.get(path);
+      if (!tab || line > tab.view.state.doc.lines) return;
+      tab.view.dispatch({ effects: bookmarkEffect.of({ pos: tab.view.state.doc.line(line).from, on }) });
+    });
   }
 
   /** LSP 診斷 → CodeMirror setDiagnostics（僅已開分頁）。 */
@@ -384,8 +411,17 @@ export class Editor {
       bracketMatching(),
       highlightSelectionMatches(),
       indentUnit.of(" ".repeat(getSettings().tabSize)),
+      bookmarkField,
       keymap.of([
         { key: "Mod-s", run: () => (void this.save(), true) },
+        {
+          key: "F3",
+          run: (view) => {
+            const ln = view.state.doc.lineAt(view.state.selection.main.head);
+            bookmarks.toggle(path, ln.number, ln.text); // onChange 訂閱負責 dispatch 行標記
+            return true;
+          },
+        },
         indentWithTab,
         ...defaultKeymap,
         ...historyKeymap,
@@ -418,6 +454,14 @@ export class Editor {
     }
 
     tab.view = new EditorView({ state: EditorState.create({ doc: text, extensions }) });
+
+    // 還原此檔既有書籤的行標記
+    const marked = bookmarks.linesFor(path).filter((l) => l <= tab.view.state.doc.lines);
+    if (marked.length) {
+      tab.view.dispatch({
+        effects: marked.map((l) => bookmarkEffect.of({ pos: tab.view.state.doc.line(l).from, on: true })),
+      });
+    }
 
     tab.el.className = "tab";
     tab.el.addEventListener("click", (e) => {

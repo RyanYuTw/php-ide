@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
+import { BookmarksPanel } from "./bookmarks";
 import { ChatPanel } from "./chat";
 import { DbgpClient } from "./dbgp";
 import { DebugPanel } from "./debugpanel";
@@ -47,6 +48,7 @@ new StructurePanel(editor, lsp);
 new DbPanel();
 const todoPanel = new TodoPanel(editor);
 new HistoryPanel(editor);
+const bookmarksPanel = new BookmarksPanel(editor);
 new SettingsPanel();
 const statusLsp = document.getElementById("status-lsp")!;
 
@@ -60,6 +62,7 @@ async function openFolder(root: string): Promise<void> {
   usagesPanel.setRoot(root);
   phpunitPanel.setRoot(root);
   todoPanel.setRoot(root);
+  bookmarksPanel.setRoot(root);
   void gitPanel.start(root).catch(() => {});
   void terminal.start(root).catch((e) => console.error("PTY 啟動失敗", e));
   void chat.start(root).catch((e) => console.error("Claude sidecar 啟動失敗", e));

@@ -1192,3 +1192,76 @@ body.tool-history #history-panel { display: flex; }
   padding: 6px 0;
   white-space: pre;
 }
+
+/* ── Bookmarks 面板與行標記 ───────────────── */
+.cm-bookmark-line {
+  background: rgba(255, 198, 109, 0.07);
+  box-shadow: inset 3px 0 0 #ffc66d;
+}
+#bookmarks-panel {
+  grid-area: tool;
+  display: none;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  min-height: 0;
+  overflow: hidden;
+}
+body.tool-bookmarks #bookmarks-panel { display: flex; }
+#bookmarks-header {
+  display: flex;
+  align-items: center;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--fg-dim);
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+#bookmarks-clear {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--fg-dim);
+  font-size: 11px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+#bookmarks-clear:hover { color: var(--fg); border-color: var(--fg-dim); }
+#bookmarks-list { flex: 1; overflow: auto; font-size: 12px; padding-bottom: 6px; }
+.bookmarks-empty { padding: 10px 12px; color: var(--fg-dim); }
+.bookmarks-file {
+  padding: 5px 10px 2px;
+  color: var(--fg-dim);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bookmarks-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bookmarks-row:hover { background: var(--bg-hover); }
+.bookmarks-line {
+  flex: 0 0 auto;
+  min-width: 28px;
+  color: #ffc66d;
+  font-size: 11px;
+  text-align: right;
+}
+.bookmarks-text { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.bookmarks-del {
+  flex: 0 0 auto;
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 11px;
+  visibility: hidden;
+}
+.bookmarks-row:hover .bookmarks-del { visibility: visible; }
+.bookmarks-del:hover { color: #db5c5c; }

@@ -16,6 +16,7 @@
         <button id="db-toggle" class="activity-btn" title="資料庫">🛢</button>
         <button id="todo-toggle" class="activity-btn" title="TODO">☑</button>
         <button id="history-toggle" class="activity-btn" title="本地歷史">🕘</button>
+        <button id="bookmarks-toggle" class="activity-btn" title="書籤 (F3 加入)">🔖</button>
         <button id="chat-toggle" class="activity-btn" title="Claude 助手">✳</button>
         <button id="settings-toggle" class="activity-btn activity-btn-bottom" title="設定">⚙</button>
       </nav>
@@ -76,6 +77,10 @@
       <aside id="structure-panel">
         <div id="structure-header">結構<span id="structure-file"></span></div>
         <div id="structure-tree"></div>
+      </aside>
+      <aside id="bookmarks-panel">
+        <div id="bookmarks-header">書籤<span class="git-spacer"></span><button id="bookmarks-clear" title="清除全部書籤">清空</button></div>
+        <div id="bookmarks-list"></div>
       </aside>
       <aside id="history-panel">
         <div id="history-header">本地歷史<span id="history-file"></span></div>
