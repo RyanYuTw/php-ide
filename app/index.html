@@ -13,6 +13,7 @@
         <button id="plugin-toggle" class="activity-btn" title="外掛">🧩</button>
         <button id="phpunit-toggle" class="activity-btn" title="PHPUnit">🧪</button>
         <button id="structure-toggle" class="activity-btn" title="檔案結構 (⌘F12)">☰</button>
+        <button id="db-toggle" class="activity-btn" title="資料庫">🛢</button>
         <button id="chat-toggle" class="activity-btn" title="Claude 助手">✳</button>
         <button id="settings-toggle" class="activity-btn activity-btn-bottom" title="設定">⚙</button>
       </nav>
@@ -73,6 +74,30 @@
       <aside id="structure-panel">
         <div id="structure-header">結構<span id="structure-file"></span></div>
         <div id="structure-tree"></div>
+      </aside>
+      <aside id="db-panel">
+        <div id="db-header">資料庫</div>
+        <div id="db-form">
+          <div class="db-field-row">
+            <input id="db-host" placeholder="127.0.0.1" title="主機" />
+            <input id="db-port" placeholder="3306" title="port" size="5" />
+          </div>
+          <div class="db-field-row">
+            <input id="db-user" placeholder="root" title="使用者" />
+            <input id="db-password" type="password" placeholder="密碼" title="密碼（只存在記憶體）" />
+          </div>
+          <div class="db-field-row">
+            <button id="db-connect">連線</button>
+            <span id="db-status"></span>
+          </div>
+        </div>
+        <div id="db-browser" style="display: none">
+          <select id="db-select" title="資料庫"></select>
+          <div id="db-tables"></div>
+          <textarea id="db-sql" rows="4" placeholder="SQL…（⌘Enter 執行）" spellcheck="false"></textarea>
+          <button id="db-run">執行</button>
+          <div id="db-result"></div>
+        </div>
       </aside>
       <aside id="chat-panel">
         <div id="chat-header"><span>Claude</span><span id="chat-model"></span><button id="chat-new" title="開新對話">新對話</button></div>

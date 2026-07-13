@@ -16,6 +16,7 @@ import { QuickOpen } from "./quickopen";
 import { TextSearch } from "./search";
 import { SettingsPanel } from "./settings";
 import { StructurePanel } from "./structure";
+import { DbPanel } from "./db";
 import { Terminal } from "./terminal";
 import { UsagesPanel } from "./usages";
 import "./style.css";
@@ -39,6 +40,7 @@ editor.onFindUsages = (word, locations) => void usagesPanel.show(word, locations
 new PluginManager();
 const phpunitPanel = new PhpUnitPanel(editor);
 new StructurePanel(editor, lsp);
+new DbPanel();
 new SettingsPanel();
 const statusLsp = document.getElementById("status-lsp")!;
 

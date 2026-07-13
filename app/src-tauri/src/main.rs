@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod db;
 mod debug;
 mod git;
 mod lsp;
@@ -266,6 +267,7 @@ fn main() {
         .manage(debug::DbgState::default())
         .manage(sidecar::SidecarState::default())
         .manage(phpunit::PhpUnitState::default())
+        .manage(db::DbState::default())
         .invoke_handler(tauri::generate_handler![
             set_dirty,
             force_close,
@@ -285,6 +287,10 @@ fn main() {
             pty::pty_resize,
             debug::dbg_listen,
             debug::dbg_send,
+            db::db_connect,
+            db::db_disconnect,
+            db::db_tables,
+            db::db_query,
             git::git_branch,
             git::git_status,
             git::git_diff_file,
