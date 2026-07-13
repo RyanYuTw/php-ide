@@ -18,6 +18,7 @@ import { SettingsPanel } from "./settings";
 import { StructurePanel } from "./structure";
 import { DbPanel } from "./db";
 import { Terminal } from "./terminal";
+import { TodoPanel } from "./todos";
 import { UsagesPanel } from "./usages";
 import "./style.css";
 
@@ -41,6 +42,7 @@ new PluginManager();
 const phpunitPanel = new PhpUnitPanel(editor);
 new StructurePanel(editor, lsp);
 new DbPanel();
+const todoPanel = new TodoPanel(editor);
 new SettingsPanel();
 const statusLsp = document.getElementById("status-lsp")!;
 
@@ -53,6 +55,7 @@ async function openFolder(root: string): Promise<void> {
   textSearch.setRoot(root);
   usagesPanel.setRoot(root);
   phpunitPanel.setRoot(root);
+  todoPanel.setRoot(root);
   void gitPanel.start(root).catch(() => {});
   void terminal.start(root).catch((e) => console.error("PTY 啟動失敗", e));
   void chat.start(root).catch((e) => console.error("Claude sidecar 啟動失敗", e));

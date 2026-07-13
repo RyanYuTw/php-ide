@@ -14,6 +14,7 @@
         <button id="phpunit-toggle" class="activity-btn" title="PHPUnit">🧪</button>
         <button id="structure-toggle" class="activity-btn" title="檔案結構 (⌘F12)">☰</button>
         <button id="db-toggle" class="activity-btn" title="資料庫">🛢</button>
+        <button id="todo-toggle" class="activity-btn" title="TODO">☑</button>
         <button id="chat-toggle" class="activity-btn" title="Claude 助手">✳</button>
         <button id="settings-toggle" class="activity-btn activity-btn-bottom" title="設定">⚙</button>
       </nav>
@@ -74,6 +75,11 @@
       <aside id="structure-panel">
         <div id="structure-header">結構<span id="structure-file"></span></div>
         <div id="structure-tree"></div>
+      </aside>
+      <aside id="todo-panel">
+        <div id="todo-header">TODO<span class="git-spacer"></span><button id="todo-refresh" title="重新掃描">⟳</button></div>
+        <div id="todo-summary"></div>
+        <div id="todo-list"></div>
       </aside>
       <aside id="db-panel">
         <div id="db-header">資料庫</div>

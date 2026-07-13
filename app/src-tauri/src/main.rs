@@ -127,6 +127,81 @@ fn search_text(root: String, query: String) -> Result<Vec<SearchHit>, String> {
     Ok(hits)
 }
 
+#[derive(Serialize, Debug)]
+struct TodoItem {
+    path: String, // 專案相對路徑
+    line: u32,    // 0-based
+    kind: String, // TODO / FIXME
+    text: String,
+}
+
+/// 掃描專案註解中的 TODO/FIXME 標記（遵循 .gitignore，跳過二進位與大檔）。
+#[tauri::command]
+fn todo_scan(root: String) -> Result<Vec<TodoItem>, String> {
+    let mut items = Vec::new();
+    'walk: for entry in ignore::WalkBuilder::new(&root).build() {
+        let Ok(e) = entry else { continue };
+        if !e.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        if e.metadata().map(|m| m.len() > 1_000_000).unwrap_or(true) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(e.path()) else { continue };
+        if bytes.contains(&0) {
+            continue;
+        }
+        let content = String::from_utf8_lossy(&bytes);
+        let rel = match e.path().strip_prefix(&root) {
+            Ok(p) => p.to_string_lossy().into_owned(),
+            Err(_) => continue,
+        };
+        for (i, line) in content.lines().enumerate() {
+            if let Some((kind, text)) = todo_in_line(line) {
+                items.push(TodoItem { path: rel.clone(), line: i as u32, kind: kind.into(), text });
+                if items.len() >= 1000 {
+                    break 'walk;
+                }
+            }
+        }
+    }
+    Ok(items)
+}
+
+/// ASCII 大小寫不敏感搜尋；比中的都是 ASCII bytes，回傳位置必在 char 邊界。
+fn find_ci(hay: &str, needle: &str) -> Option<usize> {
+    hay.as_bytes()
+        .windows(needle.len())
+        .position(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+}
+
+/// 只認註解內、有字詞邊界的 TODO/FIXME，避免變數名或一般文字誤報。
+fn todo_in_line(line: &str) -> Option<(&'static str, String)> {
+    let (kind, pos) = match (find_ci(line, "TODO"), find_ci(line, "FIXME")) {
+        (Some(t), Some(f)) if f < t => ("FIXME", f),
+        (Some(t), _) => ("TODO", t),
+        (None, Some(f)) => ("FIXME", f),
+        (None, None) => return None,
+    };
+    let boundary = |c: char| c.is_alphanumeric() || c == '_';
+    if line[..pos].chars().last().is_some_and(boundary) {
+        return None;
+    }
+    if line[pos + kind.len()..].chars().next().is_some_and(boundary) {
+        return None;
+    }
+    let prefix = &line[..pos];
+    let in_comment = prefix.contains("//")
+        || prefix.contains('#')
+        || prefix.contains("/*")
+        || line.trim_start().starts_with('*');
+    if !in_comment {
+        return None;
+    }
+    let text: String = line[pos..].trim_end().chars().take(200).collect();
+    Some((kind, text))
+}
+
 #[tauri::command]
 fn read_file(path: String) -> Result<String, String> {
     let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
@@ -184,6 +259,30 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         assert!(files.contains(&"a.php".to_string()), "{files:?}");
         assert!(!files.iter().any(|f| f.starts_with("vendor")), "{files:?}");
+    }
+
+    #[test]
+    fn todo_in_line_only_matches_comments() {
+        use super::todo_in_line;
+        assert_eq!(todo_in_line("// TODO: 重構這段"), Some(("TODO", "TODO: 重構這段".to_string())));
+        assert_eq!(todo_in_line("# fixme 邊界"), Some(("FIXME", "fixme 邊界".to_string())));
+        assert_eq!(todo_in_line(" * TODO docblock"), Some(("TODO", "TODO docblock".to_string())));
+        assert_eq!(todo_in_line("/* FIXME here */"), Some(("FIXME", "FIXME here */".to_string())));
+        assert_eq!(todo_in_line("$todos = 1; // 清單"), None); // 字詞邊界
+        assert_eq!(todo_in_line("function todo() {}"), None); // 不在註解內
+        assert_eq!(todo_in_line("// method todoList()"), None); // 邊界
+    }
+
+    #[test]
+    fn todo_scan_walks_project() {
+        let dir = std::env::temp_dir().join(format!("todo-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.php"), "<?php\n// TODO: first\n$x = 1;\n# FIXME second\n").unwrap();
+        let items = super::todo_scan(dir.to_string_lossy().into_owned()).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!((items[0].line, items[0].kind.as_str()), (1, "TODO"));
+        assert_eq!((items[1].line, items[1].kind.as_str()), (3, "FIXME"));
     }
 
     #[test]
@@ -274,6 +373,7 @@ fn main() {
             list_dir,
             list_files,
             search_text,
+            todo_scan,
             read_file,
             write_file,
             create_file,
