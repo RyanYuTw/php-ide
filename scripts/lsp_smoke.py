@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """phpls-lsp 端對端驗證：stdio JSON-RPC 走 initialize → didOpen → 四大功能。"""
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -524,6 +525,31 @@ def main():
     check("codeAction 提供 Import Acme\\Orm\\Model 建議",
           any(a.get("title") == "Import Acme\\Orm\\Model" for a in acts),
           str([a.get("title") for a in acts]))
+
+    # 5g. 拼字檢查：註解/字串/識別字的英文錯字（需要系統字典）
+    if os.path.exists("/usr/share/dict/words"):
+        typo_src = ("<?php\n\nnamespace App;\n\n"
+                    "// recieve the payload from the queue\n"
+                    "function proccessData(): string\n{\n"
+                    "    return \"definately correct\";\n"
+                    "}\n")
+        typo_uri = (FIXTURES / "TypoCheck.php").as_uri()
+        lsp.send("textDocument/didOpen", {
+            "textDocument": {"uri": typo_uri, "languageId": "php", "version": 1, "text": typo_src},
+        }, notification=True)
+        typo_diags = lsp.wait_diagnostics(typo_uri)
+        typo_msgs = [d["message"] for d in typo_diags]
+        check("typo 偵測註解錯字 recieve", "可能的錯字：recieve" in typo_msgs, str(typo_msgs))
+        check("typo 偵測識別字錯字 proccess（camelCase 拆字）",
+              "可能的錯字：proccess" in typo_msgs, str(typo_msgs))
+        check("typo 偵測字串錯字 definately", "可能的錯字：definately" in typo_msgs, str(typo_msgs))
+        check("typo 不誤報正確單字 payload/queue/correct/Data",
+              not any(m == f"可能的錯字：{w}" for m in typo_msgs
+                      for w in ("payload", "queue", "correct", "Data", "string")),
+              str(typo_msgs))
+        check("typo 診斷為 HINT 等級",
+              all(d.get("severity") == 4 for d in typo_diags if d["message"].startswith("可能的錯字")),
+              str(typo_diags))
 
     # 6. workspace/symbol
     syms = lsp.send("workspace/symbol", {"query": "slugify"})

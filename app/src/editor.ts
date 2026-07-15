@@ -214,7 +214,7 @@ export class Editor {
     const diags: Diagnostic[] = params.diagnostics.map((d) => ({
       from: cmOffset(doc, d.range.start),
       to: Math.max(cmOffset(doc, d.range.end), cmOffset(doc, d.range.start) + 1),
-      severity: d.severity === 1 ? "error" : "warning",
+      severity: d.severity === 1 ? "error" : d.severity === 3 ? "info" : d.severity === 4 ? "hint" : "warning",
       message: d.message,
     }));
     tab.view.dispatch(setDiagnostics(tab.view.state, diags));

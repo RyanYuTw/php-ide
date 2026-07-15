@@ -66,9 +66,10 @@ impl Backend {
             })
             .collect();
         if syntax_errors.is_empty() {
-            diagnostics.extend(finding_diagnostics(&src, crate::inspections::unused_variables(&src)));
-            diagnostics.extend(finding_diagnostics(&src, crate::inspections::unused_use_imports(&src)));
-            diagnostics.extend(finding_diagnostics(&src, crate::inspections::return_type_mismatches(&src)));
+            diagnostics.extend(finding_diagnostics(&src, crate::inspections::unused_variables(&src), DiagnosticSeverity::WARNING));
+            diagnostics.extend(finding_diagnostics(&src, crate::inspections::unused_use_imports(&src), DiagnosticSeverity::WARNING));
+            diagnostics.extend(finding_diagnostics(&src, crate::inspections::return_type_mismatches(&src), DiagnosticSeverity::WARNING));
+            diagnostics.extend(finding_diagnostics(&src, crate::inspections::typos(&src), DiagnosticSeverity::HINT));
             diagnostics.extend(self.undefined_class_diagnostics(&src));
             diagnostics.extend(self.undefined_method_diagnostics(&src));
         }
@@ -529,8 +530,12 @@ fn delete_action(
     })
 }
 
-/// inspections::Finding → LSP WARNING Diagnostic。
-fn finding_diagnostics(src: &str, findings: Vec<crate::inspections::Finding>) -> Vec<Diagnostic> {
+/// inspections::Finding → LSP Diagnostic。
+fn finding_diagnostics(
+    src: &str,
+    findings: Vec<crate::inspections::Finding>,
+    severity: DiagnosticSeverity,
+) -> Vec<Diagnostic> {
     findings
         .into_iter()
         .map(|f| {
@@ -538,7 +543,7 @@ fn finding_diagnostics(src: &str, findings: Vec<crate::inspections::Finding>) ->
             let (el, ec) = analyze::position_at(src, f.end);
             Diagnostic {
                 range: Range::new(Position::new(sl, sc), Position::new(el, ec)),
-                severity: Some(DiagnosticSeverity::WARNING),
+                severity: Some(severity),
                 source: Some("phpls".into()),
                 message: f.message,
                 ..Default::default()

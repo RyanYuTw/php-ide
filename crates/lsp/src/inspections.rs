@@ -4,6 +4,7 @@
 //! 回傳型別只比對字面值，不做型別推導。
 
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 use tree_sitter::Node;
 
@@ -467,5 +468,186 @@ mod tests {
     fn skips_class_types_and_nested_closures() {
         let src = "<?php\nfunction a(): User { return 'x'; }\nfunction b(): int {\n$cb = function (): string { return 'ok'; };\nreturn $cb() ? 1 : 2;\n}\n";
         assert!(ret_msgs(src).is_empty(), "{:?}", ret_msgs(src));
+    }
+}
+
+// ── 拼字檢查（Typo）──────────────────────────────────
+// 字典用系統 /usr/share/dict/words（缺檔時整個檢查靜默停用）。
+// 識別字做 camelCase/snake_case 拆字；全大寫縮寫、短於 4 字母的字不檢查，
+// 常見詞形變化（複數、過去式、進行式）還原後再查，寧可漏報也不誤報。
+
+static DICT: OnceLock<HashSet<String>> = OnceLock::new();
+
+fn dictionary() -> &'static HashSet<String> {
+    DICT.get_or_init(|| {
+        std::fs::read_to_string("/usr/share/dict/words")
+            .map(|s| {
+                s.lines()
+                    .map(|w| w.trim().to_ascii_lowercase())
+                    .filter(|w| !w.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// 程式圈常用字：字典沒有但不是錯字。
+const JARGON: &[&str] = &[
+    "args", "async", "auth", "autoload", "await", "backend", "bool", "boolean", "callback",
+    "charset", "checkbox", "codemirror", "composer", "config", "configs", "cron", "database",
+    "datetime", "debug", "dirname", "elseif", "endforeach", "endif", "endwhile", "enum", "eval",
+    "exec", "false", "filename", "filepath", "fixme", "foreach", "frontend", "getter", "html",
+    "http", "https", "impl", "init", "inline", "instanceof", "isset", "json", "jwt", "laravel",
+    "localhost", "lookup", "metadata", "middleware", "multibyte", "mysql", "namespace",
+    "nullable", "oauth", "param", "params", "parser", "payload", "php", "phpdoc", "phpls",
+    "phpstorm", "phpunit", "plugin", "plugins", "regex", "runtime", "setter", "sql", "stderr",
+    "stdin",
+    "stdout", "stringify", "struct", "subclass", "substring", "timestamp", "todo", "toolbar",
+    "true", "typo", "typos", "unicode", "unset", "url", "urls", "utf", "util", "utils", "uuid",
+    "validator", "whitespace", "xml",
+];
+
+/// 拼字是否可接受（word 需為小寫）。
+fn known(dict: &HashSet<String>, word: &str) -> bool {
+    if word.len() < 4 || dict.contains(word) || JARGON.contains(&word) {
+        return true;
+    }
+    let base_ok = |b: &str| b.len() >= 3 && dict.contains(b);
+    const SUFFIXES: &[(&str, &str)] = &[
+        ("ies", "y"), ("es", ""), ("s", ""), ("ed", ""), ("ed", "e"),
+        ("ing", ""), ("ing", "e"), ("er", ""), ("er", "e"), ("est", ""), ("ly", ""),
+    ];
+    for (suf, add) in SUFFIXES {
+        let Some(stripped) = word.strip_suffix(suf) else { continue };
+        let cand = format!("{stripped}{add}");
+        if base_ok(&cand) {
+            return true;
+        }
+        // stopped/running 這類疊字尾：stopp → stop
+        let b = cand.as_bytes();
+        if add.is_empty()
+            && b.len() >= 2
+            && b[b.len() - 1] == b[b.len() - 2]
+            && base_ok(&cand[..cand.len() - 1])
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 把識別字/文字拆成獨立英文字（camelCase、snake_case、非字母分隔），
+/// 回傳相對位移區間；全大寫段（縮寫）不回傳。
+fn split_words(text: &str) -> Vec<(usize, usize)> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if !b[i].is_ascii_alphabetic() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && b[i].is_ascii_alphabetic() {
+            i += 1;
+        }
+        let run = &b[start..i];
+        let mut s = 0;
+        for j in 1..=run.len() {
+            let boundary = j == run.len()
+                || (run[j].is_ascii_uppercase() && run[j - 1].is_ascii_lowercase())
+                || (j + 1 < run.len()
+                    && run[j].is_ascii_uppercase()
+                    && run[j + 1].is_ascii_lowercase()
+                    && run[j - 1].is_ascii_uppercase());
+            if boundary {
+                if !run[s..j].iter().all(|c| c.is_ascii_uppercase()) {
+                    out.push((start + s, start + j));
+                }
+                s = j;
+            }
+        }
+    }
+    out
+}
+
+/// 註解、字串與識別字中的英文錯字（PhpStorm Typo 風格），上限 50 筆。
+pub fn typos(src: &str) -> Vec<Finding> {
+    let dict = dictionary();
+    if dict.is_empty() {
+        return Vec::new();
+    }
+    let Some(tree) = analyze::parse(src) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    walk_typo_nodes(tree.root_node(), src, dict, &mut out);
+    out.truncate(50);
+    out
+}
+
+fn walk_typo_nodes(node: Node, src: &str, dict: &HashSet<String>, out: &mut Vec<Finding>) {
+    if matches!(node.kind(), "comment" | "string_content" | "name") {
+        let text = &src[node.byte_range()];
+        for (s, e) in split_words(text) {
+            let word = text[s..e].to_ascii_lowercase();
+            if !known(dict, &word) {
+                out.push(Finding {
+                    start: node.start_byte() + s,
+                    end: node.start_byte() + e,
+                    message: format!("可能的錯字：{}", &text[s..e]),
+                });
+            }
+        }
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk_typo_nodes(child, src, dict, out);
+    }
+}
+
+#[cfg(test)]
+mod typo_tests {
+    use super::*;
+
+    fn parts(text: &str) -> Vec<&str> {
+        split_words(text).into_iter().map(|(s, e)| &text[s..e]).collect()
+    }
+
+    #[test]
+    fn splits_camel_snake_and_skips_acronyms() {
+        assert_eq!(parts("getUserName"), vec!["get", "User", "Name"]);
+        assert_eq!(parts("parse_url_fast"), vec!["parse", "url", "fast"]);
+        assert_eq!(parts("XMLHttpRequest"), vec!["Http", "Request"]); // XML 全大寫跳過
+        assert_eq!(parts("HTTP"), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn known_handles_inflections() {
+        let dict: HashSet<String> =
+            ["receive", "use", "stop", "item", "quick"].map(String::from).into();
+        assert!(known(&dict, "received")); // ed → e 還原
+        assert!(known(&dict, "items")); // 複數
+        assert!(known(&dict, "stopped")); // 疊字尾
+        assert!(known(&dict, "using")); // ing → e 還原
+        assert!(known(&dict, "quickly")); // ly
+        assert!(known(&dict, "php")); // 短字不檢查
+        assert!(known(&dict, "json")); // 行話
+        assert!(!known(&dict, "recieve"));
+        assert!(!known(&dict, "pacakge"));
+    }
+
+    #[test]
+    fn typos_finds_misspellings_in_comment_string_and_name() {
+        if dictionary().is_empty() {
+            return; // 環境沒有系統字典就跳過
+        }
+        let src = "<?php\n// recieve the message\nfunction getUserNmae() {\n    return 'pacakge sent';\n}\n";
+        let msgs: Vec<String> = typos(src).into_iter().map(|f| f.message).collect();
+        assert!(msgs.iter().any(|m| m.contains("recieve")), "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains("Nmae")), "{msgs:?}");
+        assert!(msgs.iter().any(|m| m.contains("pacakge")), "{msgs:?}");
+        assert!(!msgs.iter().any(|m| m.contains("message") || m.contains("User")), "{msgs:?}");
     }
 }
