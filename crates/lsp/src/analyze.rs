@@ -471,6 +471,110 @@ pub fn word_at(src: &str, offset: usize) -> Option<WordRef> {
     })
 }
 
+/// 泛型型別字串拆解：`Collection<User>`、`Collection<int, User>`、`User[]`、
+/// `array<int, User>` → (容器名, Some(元素型別))；無泛型 → (原字串, None)。
+/// 多參數取最後一個（key, value 慣例的 value）。
+pub fn split_generic(raw: &str) -> (String, Option<String>) {
+    let t = raw.trim().trim_start_matches('?');
+    if let Some(base) = t.strip_suffix("[]") {
+        return ("array".into(), Some(base.trim().to_string()));
+    }
+    if let (Some(lt), true) = (t.find('<'), t.ends_with('>')) {
+        let container = t[..lt].trim().to_string();
+        let inner = &t[lt + 1..t.len() - 1];
+        let mut depth = 0i32;
+        let mut last = inner;
+        for (i, ch) in inner.char_indices() {
+            match ch {
+                '<' => depth += 1,
+                '>' => depth -= 1,
+                ',' if depth == 0 => last = &inner[i + 1..],
+                _ => {}
+            }
+        }
+        let elem = Some(last.trim().to_string()).filter(|s| !s.is_empty());
+        return (container, elem);
+    }
+    (t.to_string(), None)
+}
+
+/// docblock tag 後的「型別 + 變數名」；型別允許 `<>` 內含空白
+/// （`@var Collection<int, User> $items`）。
+fn docblock_tag_value(after: &str) -> Option<(String, String)> {
+    let after = after.trim_start();
+    let mut depth = 0i32;
+    let mut end = after.len();
+    for (i, ch) in after.char_indices() {
+        match ch {
+            '<' => depth += 1,
+            '>' => depth -= 1,
+            c if c.is_whitespace() && depth == 0 => {
+                end = i;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let ty = after[..end].to_string();
+    if ty.is_empty() {
+        return None;
+    }
+    let name = after[end..].split_whitespace().next().unwrap_or("").to_string();
+    Some((ty, name))
+}
+
+/// `foreach ($xs as $item)` / `as $k => $item`：`var` 是 value 綁定時，
+/// 回傳被迭代表達式的 byte range（供 chain_before 解析其型別）。
+/// 取 offset 前最近的一筆。
+pub fn foreach_binding(src: &str, var: &str, offset: usize) -> Option<(usize, usize)> {
+    let tree = parse(src)?;
+    let mut best: Option<(usize, (usize, usize))> = None;
+    find_foreach(tree.root_node(), src.as_bytes(), var, offset, &mut best);
+    best.map(|(_, range)| range)
+}
+
+fn find_foreach(
+    node: Node,
+    src: &[u8],
+    var: &str,
+    offset: usize,
+    best: &mut Option<(usize, (usize, usize))>,
+) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.start_byte() >= offset {
+            return;
+        }
+        if child.kind() == "foreach_statement" {
+            let body = child.child_by_field_name("body");
+            let mut named = Vec::new();
+            let mut c = child.walk();
+            for n in child.named_children(&mut c) {
+                if body.is_some_and(|b| b.id() == n.id()) {
+                    continue;
+                }
+                named.push(n);
+            }
+            // named[0] 是被迭代的表達式，最後一個是 value 綁定（pair 時取其 value）
+            if named.len() >= 2 {
+                let expr = named[0];
+                let mut value = named[named.len() - 1];
+                if value.kind() == "pair" {
+                    if let Some(v) = value.named_child(1) {
+                        value = v;
+                    }
+                }
+                if node_text(value, src) == var
+                    && best.as_ref().is_none_or(|(pos, _)| child.start_byte() > *pos)
+                {
+                    *best = Some((child.start_byte(), (expr.start_byte(), expr.end_byte())));
+                }
+            }
+        }
+        find_foreach(child, src, var, offset, best);
+    }
+}
+
 /// 推導區域變數的型別（回傳未解析的原始型別名）。
 /// 依序嘗試：docblock `@var`/`@param` → typed 參數 → `new X()` 賦值。
 pub fn infer_var_type(src: &str, var: &str, offset: usize) -> Option<String> {
@@ -555,12 +659,60 @@ fn find_new_assignment(
                     }
                 }
             }
+        } else if child.kind() == "if_statement" && child.end_byte() <= offset {
+            // if/elseif/.../else 整鏈都在 offset 之前：分支合流後的型別用鏈尾端位置參與比較，
+            // 天生比鏈內任一分支自己的賦值位置晚，故會蓋過下面遞迴找到的單一分支型別。
+            if let Some(merged) = merged_branch_type(child, src, var) {
+                if best.as_ref().is_none_or(|(pos, _)| child.end_byte() > *pos) {
+                    *best = Some((child.end_byte(), merged));
+                }
+            }
         }
         find_new_assignment(child, src, var, offset, best);
     }
 }
 
+/// if/elseif/.../else 鏈裡每個分支各自對 var 的最後一筆 `= new X()` 賦值合成 union type
+/// （`Foo|Bar`，型別重複只留一份）。只有鏈以 else 結尾、且每個分支都有指派到 var 才合流；
+/// 少了 else 或某分支沒指派就回 None，呼叫端會退回「取最後一筆賦值」的舊行為。
+///
+/// 注意：tree-sitter-php 把 elseif/else 都攤平成 if_statement 底下重複的 `alternative` 欄位
+/// （不是像巢狀鏈那樣一層包一層），所以要用 `children_by_field_name` 一次取全部。
+fn merged_branch_type(if_stmt: Node, src: &[u8], var: &str) -> Option<String> {
+    let mut types: Vec<String> = Vec::new();
+    let body = if_stmt.child_by_field_name("body")?;
+    push_unique(&mut types, last_assignment_in(body, src, var)?);
+
+    let mut saw_else = false;
+    let mut cursor = if_stmt.walk();
+    for alt in if_stmt.children_by_field_name("alternative", &mut cursor) {
+        let alt_body = alt.child_by_field_name("body")?;
+        push_unique(&mut types, last_assignment_in(alt_body, src, var)?);
+        if alt.kind() == "else_clause" {
+            saw_else = true;
+        }
+    }
+    if !saw_else {
+        return None; // 沒有 else，不算 exhaustive
+    }
+    Some(types.join("|"))
+}
+
+fn push_unique(types: &mut Vec<String>, t: String) {
+    if !types.contains(&t) {
+        types.push(t);
+    }
+}
+
+/// 在給定子樹（單一分支的 body）裡找對 var「最後一筆」`= new X()` 賦值，不受任何 offset 限制。
+fn last_assignment_in(node: Node, src: &[u8], var: &str) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    find_new_assignment(node, src, var, usize::MAX, &mut best);
+    best.map(|(_, t)| t)
+}
+
 /// 掃 docblock 註解：`@var Type $var`（取 offset 前最近一筆）與 `@param Type $var`。
+/// 型別可含泛型（`Collection<int, User>`）。
 fn docblock_type(src: &str, var: &str, offset: usize) -> Option<String> {
     let head = &src[..offset.min(src.len())];
     let mut result = None;
@@ -569,16 +721,33 @@ fn docblock_type(src: &str, var: &str, offset: usize) -> Option<String> {
         while let Some(pos) = head[from..].find(tag) {
             let after = &head[from + pos + tag.len()..];
             from += pos + tag.len();
-            let mut parts = after.split_whitespace();
-            let (Some(ty), Some(name)) = (parts.next(), parts.next()) else {
+            let Some((ty, name)) = docblock_tag_value(after) else {
                 continue;
             };
             if name == var && ty.chars().next().is_some_and(|c| c != '$') {
-                result = Some(ty.to_string()); // 持續覆寫 → 最近一筆
+                result = Some(ty); // 持續覆寫 → 最近一筆
             }
         }
         if result.is_some() {
             return result;
+        }
+    }
+    None
+}
+
+/// docblock 內文（declaration_info 取得的）中 `@return`/`@var` 的原始型別字串。
+pub fn docblock_return_type(docblock: &str) -> Option<String> {
+    for line in docblock.lines() {
+        let line = line.trim();
+        for tag in ["@return", "@var"] {
+            if let Some(after) = line.strip_prefix(tag) {
+                if !after.starts_with(char::is_whitespace) {
+                    continue; // @returns 之類的別家 tag
+                }
+                if let Some((ty, _)) = docblock_tag_value(after) {
+                    return Some(ty);
+                }
+            }
         }
     }
     None
@@ -894,6 +1063,103 @@ fn subtree_has_call(node: Node) -> bool {
     found
 }
 
+// ── Inlay hints：全文件呼叫端引數位置 ─────────────────
+
+/// 呼叫端的一個引數（inlay hints 用）。
+#[derive(Debug)]
+pub struct CallArg {
+    /// 引數起點 byte offset（提示插在這裡）
+    pub start: usize,
+    /// 引數原始碼（同名變數過濾用）
+    pub text: String,
+    /// 具名引數或 `...` 展開：不提示
+    pub skip: bool,
+}
+
+/// 一個帶引數的呼叫（函式/方法/靜態/建構子）。
+#[derive(Debug)]
+pub struct CallSite {
+    /// callee 名稱內的 byte offset（給 resolve_word 用）
+    pub callee_offset: usize,
+    /// `new X(...)`：要解析的是建構子
+    pub is_new: bool,
+    pub args: Vec<CallArg>,
+}
+
+/// 掃出整份文件所有帶引數的呼叫。callee 是複雜表達式（`$fn()`、`$obj->{$m}()`）
+/// 無法靜態解析，直接略過。
+pub fn call_arg_sites(src: &str) -> Vec<CallSite> {
+    let Some(tree) = parse(src) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    walk_call_sites(tree.root_node(), src, &mut out);
+    out
+}
+
+fn walk_call_sites(node: Node, src: &str, out: &mut Vec<CallSite>) {
+    let (callee, is_new) = match node.kind() {
+        "function_call_expression" => (node.child_by_field_name("function"), false),
+        "member_call_expression" | "nullsafe_member_call_expression" | "scoped_call_expression" => {
+            (node.child_by_field_name("name"), false)
+        }
+        "object_creation_expression" => {
+            let mut cursor = node.walk();
+            let name = node
+                .children(&mut cursor)
+                .find(|c| matches!(c.kind(), "name" | "qualified_name"));
+            (name, true)
+        }
+        _ => (None, false),
+    };
+    if let Some(callee) = callee {
+        if matches!(callee.kind(), "name" | "qualified_name") {
+            // object_creation_expression 的 arguments 不是 named field，退回用 kind 找
+            let args_node = node.child_by_field_name("arguments").or_else(|| {
+                let mut cursor = node.walk();
+                let found = node.children(&mut cursor).find(|c| c.kind() == "arguments");
+                found
+            });
+            if let Some(args_node) = args_node {
+                let mut cursor = args_node.walk();
+                let args: Vec<CallArg> = args_node
+                    .children(&mut cursor)
+                    .filter(|c| c.kind() == "argument")
+                    .map(|arg| {
+                        let text = src[arg.start_byte()..arg.end_byte()].to_string();
+                        // 具名引數（name: 值）在 grammar 是 argument 的 name 欄位
+                        let skip = arg.child_by_field_name("name").is_some()
+                            || text.starts_with("...");
+                        CallArg { start: arg.start_byte(), text, skip }
+                    })
+                    .collect();
+                if !args.is_empty() {
+                    // 取名稱最後一個字元當 resolve_word 的定位點（qualified 只取尾段）
+                    out.push(CallSite {
+                        callee_offset: callee.end_byte().saturating_sub(1),
+                        is_new,
+                        args,
+                    });
+                }
+            }
+        }
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk_call_sites(child, src, out);
+    }
+}
+
+/// 從參數宣告字串取出變數名：`?User $user = null` → `user`。
+pub fn param_var_name(param: &str) -> Option<String> {
+    let dollar = param.find('$')?;
+    let rest = &param[dollar + 1..];
+    let end = rest
+        .find(|c: char| !c.is_alphanumeric() && c != '_')
+        .unwrap_or(rest.len());
+    (end > 0).then(|| rest[..end].to_string())
+}
+
 #[cfg(test)]
 mod quickfix_tests {
     use super::*;
@@ -1027,6 +1293,35 @@ mod decl_info_tests {
             split_params(sig),
             vec!["int $a", "array $b = [1, 2]", "?User $c = null"]
         );
+    }
+
+    #[test]
+    fn call_arg_sites_finds_function_method_static_and_new() {
+        let src = "<?php\nfoo(1, $x);\n$u->bar('a');\nUser::baz($y, named: 2);\n$z = new User(3, ...$rest);\n$fn(4);\n";
+        let sites = call_arg_sites(src);
+        // $fn(4) 是變數呼叫，略過；其餘 4 個都收
+        assert_eq!(sites.len(), 4);
+        assert_eq!(sites[0].args.len(), 2);
+        assert_eq!(sites[0].args[0].text, "1");
+        assert_eq!(&src[sites[0].args[1].start..sites[0].args[1].start + 2], "$x");
+        assert!(!sites[0].is_new);
+        // 具名引數標 skip
+        assert!(sites[2].args[1].skip, "named argument 應該 skip");
+        // new 表達式：is_new 且 ... 展開標 skip
+        assert!(sites[3].is_new);
+        assert!(sites[3].args[1].skip, "spread 引數應該 skip");
+        // callee_offset 落在名稱內
+        assert_eq!(&src[sites[0].callee_offset..sites[0].callee_offset + 1], "o");
+    }
+
+
+    #[test]
+    fn param_var_name_extracts_from_various_decls() {
+        assert_eq!(param_var_name("int $a"), Some("a".into()));
+        assert_eq!(param_var_name("?User $user = null"), Some("user".into()));
+        assert_eq!(param_var_name("array &$items"), Some("items".into()));
+        assert_eq!(param_var_name("string ...$parts"), Some("parts".into()));
+        assert_eq!(param_var_name("int"), None);
     }
 }
 
@@ -1171,6 +1466,65 @@ class UserController
     }
 
     #[test]
+    fn splits_generic_types() {
+        assert_eq!(split_generic("User[]"), ("array".into(), Some("User".into())));
+        assert_eq!(
+            split_generic("Collection<User>"),
+            ("Collection".into(), Some("User".into()))
+        );
+        assert_eq!(
+            split_generic("Collection<int, User>"),
+            ("Collection".into(), Some("User".into()))
+        );
+        assert_eq!(
+            split_generic("?Collection<int, array<string, User>>"),
+            ("Collection".into(), Some("array<string, User>".into()))
+        );
+        assert_eq!(split_generic("User"), ("User".into(), None));
+        assert_eq!(
+            split_generic("array<int, Post>"),
+            ("array".into(), Some("Post".into()))
+        );
+    }
+
+    #[test]
+    fn docblock_var_with_generics() {
+        let src = "<?php\n/** @var Collection<int, User> $items */\n$items->first();\n";
+        assert_eq!(
+            infer_var_type(src, "$items", src.len()).as_deref(),
+            Some("Collection<int, User>")
+        );
+        let src2 = "<?php\n/** @var User[] $users */\nforeach ($users as $u) {}\n";
+        assert_eq!(infer_var_type(src2, "$users", src2.len()).as_deref(), Some("User[]"));
+    }
+
+    #[test]
+    fn docblock_return_type_extracts_generics() {
+        assert_eq!(
+            docblock_return_type("取得全部使用者。\n@return Collection<int, User> 說明").as_deref(),
+            Some("Collection<int, User>")
+        );
+        assert_eq!(docblock_return_type("@var User[]").as_deref(), Some("User[]"));
+        assert_eq!(docblock_return_type("@returns User"), None); // 別家 tag 不誤中
+        assert_eq!(docblock_return_type("純說明文字"), None);
+    }
+
+    #[test]
+    fn foreach_binding_finds_iterated_expr() {
+        let src = "<?php\nfunction f(array $users) {\n    foreach ($users as $u) {\n        $u->getName();\n    }\n    foreach ($this->posts as $key => $post) {\n        $post->title;\n    }\n}\n";
+        let offset = src.find("$u->getName").unwrap();
+        let (s, e) = foreach_binding(src, "$u", offset).unwrap();
+        assert_eq!(&src[s..e], "$users");
+        let offset = src.find("$post->title").unwrap();
+        let (s, e) = foreach_binding(src, "$post", offset).unwrap();
+        assert_eq!(&src[s..e], "$this->posts");
+        // key 綁定不是 value
+        assert!(foreach_binding(src, "$key", offset).is_none());
+        // offset 在 foreach 之前 → 找不到
+        assert!(foreach_binding(src, "$u", src.find("foreach").unwrap()).is_none());
+    }
+
+    #[test]
     fn infers_var_types() {
         // new 賦值
         let offset = DOC.len();
@@ -1187,5 +1541,42 @@ class UserController
         );
         // 賦值在 offset 之後 → 不算
         assert_eq!(infer_var_type(DOC, "$u", DOC.find("$u = new").unwrap()), None);
+    }
+
+    #[test]
+    fn if_else_branches_merge_into_union_type() {
+        let src = "<?php\nfunction f($cond) {\n    if ($cond) {\n        $x = new Foo();\n    } else {\n        $x = new Bar();\n    }\n    $x->hello();\n}\n";
+        let offset = src.find("$x->hello").unwrap();
+        assert_eq!(infer_var_type(src, "$x", offset).as_deref(), Some("Foo|Bar"));
+    }
+
+    #[test]
+    fn if_elseif_else_branches_merge_into_union_type() {
+        let src = "<?php\nfunction f($cond) {\n    if ($cond) {\n        $x = new Foo();\n    } elseif ($cond2) {\n        $x = new Baz();\n    } else {\n        $x = new Bar();\n    }\n    $x->hello();\n}\n";
+        let offset = src.find("$x->hello").unwrap();
+        assert_eq!(infer_var_type(src, "$x", offset).as_deref(), Some("Foo|Baz|Bar"));
+    }
+
+    #[test]
+    fn duplicate_branch_types_collapse_to_single_type() {
+        let src = "<?php\nfunction f($cond) {\n    if ($cond) {\n        $x = new Foo();\n    } else {\n        $x = new Foo();\n    }\n    $x->hello();\n}\n";
+        let offset = src.find("$x->hello").unwrap();
+        assert_eq!(infer_var_type(src, "$x", offset).as_deref(), Some("Foo"));
+    }
+
+    #[test]
+    fn if_without_else_does_not_merge() {
+        // 沒有 else 分支不算 exhaustive，退回「最後一筆賦值」的舊行為
+        let src = "<?php\nfunction f($cond) {\n    if ($cond) {\n        $x = new Foo();\n    }\n    $x->hello();\n}\n";
+        let offset = src.find("$x->hello").unwrap();
+        assert_eq!(infer_var_type(src, "$x", offset).as_deref(), Some("Foo"));
+    }
+
+    #[test]
+    fn usage_inside_branch_still_sees_only_that_branch_type() {
+        // 用法在分支「內」（合流點之前），不該被合流蓋過
+        let src = "<?php\nfunction f($cond) {\n    if ($cond) {\n        $x = new Foo();\n        $x->hello();\n    } else {\n        $x = new Bar();\n    }\n}\n";
+        let offset = src.find("$x->hello").unwrap();
+        assert_eq!(infer_var_type(src, "$x", offset).as_deref(), Some("Foo"));
     }
 }

@@ -11,7 +11,7 @@ fn indexes_all_fixture_symbols() {
     let index = Index::new();
     let stats = index.index_dir(&fixtures_dir());
     assert_eq!(stats.errors, 0);
-    assert_eq!(stats.files, 14);
+    assert_eq!(stats.files, 16);
 
     let assert_one = |query: &str, kind: SymbolKind, fqn: &str| {
         let hits = index.query(query);

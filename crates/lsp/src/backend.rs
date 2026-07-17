@@ -1,13 +1,16 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use dashmap::DashMap;
 use indexer::{Index, Symbol, SymbolKind};
+use serde::{Deserialize, Serialize};
 use tower_lsp::jsonrpc::Result;
 use tower_lsp::lsp_types::*;
 use tower_lsp::{Client, LanguageServer};
 
 use crate::analyze::{self, Access, CompletionCtx};
+use crate::refactor;
 
 pub struct Backend {
     client: Client,
@@ -284,18 +287,95 @@ impl Backend {
         offset: usize,
         chain: &[analyze::ChainSeg],
     ) -> Option<String> {
+        self.resolve_chain_generic(src, offset, chain, 0).map(|(class, _)| class)
+    }
+
+    /// resolve_chain 的 union 版：鏈只有一段（`$x->`）且 `$x` 型別是 if/else 分支合流出的
+    /// union（`infer_var_type` 回的 `Foo|Bar`）時，回傳每個分支各自解析到的 class FQN，
+    /// 讓成員補全能同時列出兩邊的成員。其餘情況跟 resolve_chain 一樣，只是包成 0/1 元素的 Vec
+    /// （鏈更長時，`$x->method()` 之後要走哪個分支已無法靜態判斷，不強行展開）。
+    fn resolve_chain_union(
+        &self,
+        src: &str,
+        offset: usize,
+        chain: &[analyze::ChainSeg],
+    ) -> Vec<String> {
+        if let [first] = chain {
+            if first.name.starts_with('$') && first.name != "$this" {
+                if let Some(raw) = analyze::infer_var_type(src, &first.name, offset) {
+                    if raw.contains('|') {
+                        let scope = analyze::scope_at(src, offset);
+                        let uses = analyze::use_map(src);
+                        let classes: Vec<String> = raw
+                            .split('|')
+                            .filter_map(|t| analyze::resolve_type_hint(t.trim(), &scope.namespace, &uses))
+                            .collect();
+                        if !classes.is_empty() {
+                            return classes;
+                        }
+                    }
+                }
+            }
+        }
+        self.resolve_chain(src, offset, chain).into_iter().collect()
+    }
+
+    /// resolve_chain 的泛型版：同時追蹤集合元素型別
+    /// （`Collection<User>`、`User[]`），`first()` 等取元素方法會換軌到元素。
+    /// `depth` 防 foreach 遞迴（`foreach ($a as $b) foreach ($b as $a)`）。
+    fn resolve_chain_generic(
+        &self,
+        src: &str,
+        offset: usize,
+        chain: &[analyze::ChainSeg],
+        depth: u32,
+    ) -> Option<(String, Option<String>)> {
+        if depth > 4 {
+            return None;
+        }
         let scope = analyze::scope_at(src, offset);
         let uses = analyze::use_map(src);
         let first = chain.first()?;
 
+        // 原始型別字串 →（類別 FQN, 元素 FQN）；容器是純量（array 等）時類別為 None
+        let resolve_raw = |raw: &str| -> (Option<String>, Option<String>) {
+            let (container, elem) = analyze::split_generic(raw);
+            let class = analyze::resolve_type_hint(&container, &scope.namespace, &uses);
+            let elem = elem.and_then(|e| analyze::resolve_type_hint(&e, &scope.namespace, &uses));
+            (class, elem)
+        };
+
+        let mut element: Option<String> = None;
         let mut current = if first.name == "$this" {
             scope.class_fqn.clone()?
         } else if first.name.starts_with('$') {
-            let raw = analyze::infer_var_type(src, &first.name, offset)?;
-            let hint = analyze::resolve_type_hint(&raw, &scope.namespace, &uses)?;
-            match hint.as_str() {
-                "self" | "static" | "parent" => scope.class_fqn.clone()?,
-                _ => hint,
+            let raw = analyze::infer_var_type(src, &first.name, offset);
+            let (class, elem) = match raw {
+                Some(raw) => resolve_raw(&raw),
+                // 沒有直接型別：試 foreach 綁定，元素型別就是變數型別
+                None => {
+                    let (expr_start, expr_end) = analyze::foreach_binding(src, &first.name, offset)?;
+                    let expr_chain = analyze::chain_before(src, expr_end);
+                    if expr_chain.is_empty() {
+                        return None;
+                    }
+                    let (_, elem) =
+                        self.resolve_chain_generic(src, expr_start, &expr_chain, depth + 1)?;
+                    (elem, None)
+                }
+            };
+            element = elem;
+            match class.as_deref() {
+                Some("self") | Some("static") | Some("parent") => scope.class_fqn.clone()?,
+                Some(c) => c.to_string(),
+                // 容器不是類別（array 等）：鏈到此為止，除非 foreach 已取出元素
+                None => {
+                    if chain.len() == 1 && element.is_some() {
+                        // 讓上層（foreach 遞迴）拿得到元素
+                        return Some((String::new(), element));
+                    }
+                    return None;
+                }
             }
         } else if first.is_call {
             // 函式呼叫的回傳型別；未限定名稱找不到時退回全域（PHP 語意）
@@ -304,18 +384,60 @@ impl Backend {
             if hits.is_empty() {
                 hits = self.index.find_by_fqn(&first.name);
             }
-            let hint = hits.iter().find_map(|(_, s)| s.type_hint.clone())?;
-            self.concrete_type(hint, &fqn)?
+            let (class, elem) = self.member_type(&hits, &resolve_raw)?;
+            element = elem;
+            self.concrete_type(class, &fqn)?
         } else {
             return None;
         };
 
         for seg in &chain[1..] {
+            // 集合的取元素方法：型別換軌到元素
+            if seg.is_call && element.is_some() && ELEMENT_METHODS.contains(&seg.name.as_str()) {
+                current = element.take()?;
+                continue;
+            }
             let hits = self.find_member(&current, &seg.name);
-            let hint = hits.iter().find_map(|(_, s)| s.type_hint.clone())?;
-            current = self.concrete_type(hint, &current)?;
+            let (class, elem) = self.member_type(&hits, &resolve_raw)?;
+            element = elem;
+            current = self.concrete_type(class, &current)?;
         }
-        Some(current)
+        Some((current, element))
+    }
+
+    /// 成員的型別：優先讀宣告處 docblock 的 `@return`/`@var`（含泛型），
+    /// 沒有才用索引裡的 type_hint（已是 FQN、無泛型）。
+    fn member_type(
+        &self,
+        hits: &[(PathBuf, Symbol)],
+        resolve_raw: &dyn Fn(&str) -> (Option<String>, Option<String>),
+    ) -> Option<(String, Option<String>)> {
+        for (path, sym) in hits {
+            if let Some(raw) = self.symbol_docblock_type(path, sym) {
+                // docblock 泛型：容器與元素理應以「宣告檔」的 use 表解析，
+                // 但常見情況元素與容器同 namespace 或已 import，先以呼叫端解析
+                if raw.contains('<') || raw.ends_with("[]") {
+                    match resolve_raw(&raw) {
+                        (Some(class), elem) => return Some((class, elem)),
+                        // User[]：容器是 array 純量，鏈上仍可用元素（first() 等）
+                        (None, Some(elem)) => return Some(("array".into(), Some(elem))),
+                        (None, None) => {}
+                    }
+                }
+            }
+            if let Some(hint) = sym.type_hint.clone() {
+                return Some((hint, None));
+            }
+        }
+        None
+    }
+
+    /// 讀符號宣告處的 docblock，抽 `@return`/`@var` 原始型別字串。
+    fn symbol_docblock_type(&self, path: &PathBuf, sym: &Symbol) -> Option<String> {
+        let uri = Url::from_file_path(path).ok()?;
+        let src = self.doc_text(&uri)?;
+        let info = analyze::declaration_info(&src, sym.line, sym.column)?;
+        analyze::docblock_return_type(&info.docblock?)
     }
 
     /// 游標下識別字 → 索引中的定義位置候選。
@@ -447,7 +569,384 @@ impl Backend {
             })
             .collect()
     }
+
+    // ── 自訂重構方法（main.rs 以 custom_method 掛上）────────
+
+    /// 編輯器未存檔 overlay：path → 內容。
+    fn overlays(&self) -> HashMap<PathBuf, String> {
+        self.docs
+            .iter()
+            .filter_map(|e| Some((e.key().to_file_path().ok()?, e.value().clone())))
+            .collect()
+    }
+
+    fn byte_edits_to_text_edits(src: &str, edits: &[refactor::ByteEdit]) -> Vec<TextEdit> {
+        edits
+            .iter()
+            .map(|(s, e, text)| {
+                let (sl, sc) = analyze::position_at(src, *s);
+                let (el, ec) = analyze::position_at(src, *e);
+                TextEdit {
+                    range: Range::new(Position::new(sl, sc), Position::new(el, ec)),
+                    new_text: text.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// Move Class：改 namespace、修全專案 use/FQN 引用，並依 composer PSR-4 算新路徑。
+    pub async fn move_class(&self, params: MoveClassParams) -> Result<MoveClassResult> {
+        let uri = params.uri;
+        let new_ns = params.new_namespace.trim().trim_matches('\\').to_string();
+        let ident_ok = |s: &str| {
+            !s.is_empty()
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !s.starts_with(|c: char| c.is_ascii_digit())
+        };
+        if new_ns.is_empty() || !new_ns.split('\\').all(ident_ok) {
+            return Err(invalid("無效的 namespace"));
+        }
+        let src = self.doc_text(&uri).ok_or_else(|| invalid("讀不到檔案"))?;
+        let (class_name, old_ns) =
+            refactor::first_type_decl(&src).ok_or_else(|| invalid("檔案裡沒有類別宣告"))?;
+        if old_ns == new_ns {
+            return Err(invalid("namespace 未變更"));
+        }
+        let old_fqn = indexer::resolve::join_ns(&old_ns, &class_name);
+        let new_fqn = indexer::resolve::join_ns(&new_ns, &class_name);
+
+        let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
+
+        // 1. 檔案本身：namespace 行；搬走後原 namespace 鄰居的裸引用要補 use
+        let mut own_edits: Vec<refactor::ByteEdit> = Vec::new();
+        if let Some(e) = refactor::namespace_edit(&src, &new_ns) {
+            own_edits.push(e);
+        }
+        let uses = analyze::use_map(&src);
+        let mut needed: Vec<String> = Vec::new();
+        for (raw, _) in refactor::bare_class_refs(&src) {
+            if raw == class_name || raw.contains('\\') || uses.contains_key(&raw) {
+                continue;
+            }
+            let resolved = analyze::resolve_class(&raw, &old_ns, &uses);
+            if resolved == indexer::resolve::join_ns(&new_ns, &raw) {
+                continue; // 新 namespace 的鄰居，搬過去後裸名照樣解析
+            }
+            if self.index.class_info(&resolved).is_none() {
+                continue;
+            }
+            if !needed.contains(&resolved) {
+                needed.push(resolved);
+            }
+        }
+        if !needed.is_empty() {
+            let (line, mut text) = analyze::use_insert_edit(&src, &needed[0]);
+            for fqn in &needed[1..] {
+                text.push_str(&format!("use {fqn};\n"));
+            }
+            let off = analyze::byte_offset(&src, line, 0);
+            own_edits.push((off, off, text));
+        }
+        changes.insert(uri.clone(), Self::byte_edits_to_text_edits(&src, &own_edits));
+
+        // 2. 其他檔案：FQN 文字替換 + 舊 namespace 鄰居的裸引用補 use 新 FQN
+        let overlays = self.overlays();
+        let current_path = uri.to_file_path().ok();
+        let mut per_file: HashMap<PathBuf, Vec<(u32, u32)>> = HashMap::new();
+        for (path, line, col) in self.index.find_references(&class_name, &overlays, 2000) {
+            if Some(&path) == current_path.as_ref() {
+                continue;
+            }
+            per_file.entry(path).or_default().push((line, col));
+        }
+        for (path, positions) in per_file {
+            let text = match overlays.get(&path) {
+                Some(t) => t.clone(),
+                None => match std::fs::read_to_string(&path) {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                },
+            };
+            let mut edits = refactor::fqn_replace_edits(&text, &old_fqn, &new_fqn);
+            let file_uses = analyze::use_map(&text);
+            let has_import = file_uses.values().any(|v| v == &old_fqn || v == &new_fqn);
+            if !has_import {
+                // 舊 namespace 檔案本來不用 use 就能裸用，搬走後要補導入
+                let bare = positions.iter().any(|(line, col)| {
+                    let off = analyze::byte_offset(&text, *line, *col);
+                    let before = off.checked_sub(1).map(|i| text.as_bytes()[i]);
+                    if matches!(before, Some(b'\\') | Some(b'$') | Some(b'>')) {
+                        return false; // FQN 一部分、變數、成員存取
+                    }
+                    analyze::scope_at(&text, off).namespace == old_ns
+                });
+                if bare {
+                    let (line, ins) = analyze::use_insert_edit(&text, &new_fqn);
+                    let off = analyze::byte_offset(&text, line, 0);
+                    edits.push((off, off, ins));
+                }
+            }
+            if edits.is_empty() {
+                continue;
+            }
+            let Ok(file_uri) = Url::from_file_path(&path) else {
+                continue;
+            };
+            changes.insert(file_uri, Self::byte_edits_to_text_edits(&text, &edits));
+        }
+
+        let new_path = self.psr4_path(&uri, &new_fqn);
+        Ok(MoveClassResult { changes, new_path })
+    }
+
+    /// 依 composer.json 的 psr-4 autoload 把 FQN 換算成檔案路徑（找不到對映回 None）。
+    fn psr4_path(&self, uri: &Url, fqn: &str) -> Option<String> {
+        let file = uri.to_file_path().ok()?;
+        let mut dir = file.parent()?;
+        let root = loop {
+            if dir.join("composer.json").exists() {
+                break dir;
+            }
+            dir = dir.parent()?;
+        };
+        let raw = std::fs::read_to_string(root.join("composer.json")).ok()?;
+        let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        let mut best: Option<(String, String)> = None;
+        for section in ["autoload", "autoload-dev"] {
+            let Some(map) = json
+                .get(section)
+                .and_then(|a| a.get("psr-4"))
+                .and_then(|m| m.as_object())
+            else {
+                continue;
+            };
+            for (prefix, target) in map {
+                let target = match target {
+                    serde_json::Value::String(s) => s.clone(),
+                    serde_json::Value::Array(a) => match a.first().and_then(|v| v.as_str()) {
+                        Some(s) => s.to_string(),
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                let mut p = prefix.clone();
+                if !p.is_empty() && !p.ends_with('\\') {
+                    p.push('\\');
+                }
+                if fqn.starts_with(&p) && best.as_ref().is_none_or(|(b, _)| p.len() > b.len()) {
+                    best = Some((p, target));
+                }
+            }
+        }
+        let (prefix, target) = best?;
+        let rest = &fqn[prefix.len()..];
+        let rel = rest.replace('\\', "/") + ".php";
+        let new_path = root.join(target.trim_end_matches('/')).join(rel);
+        if new_path == file {
+            return None;
+        }
+        Some(new_path.to_string_lossy().into_owned())
+    }
+
+    /// Change Signature 第一步：回報宣告處目前的參數清單。
+    pub async fn prepare_change_signature(
+        &self,
+        params: PrepareChangeSigParams,
+    ) -> Result<PrepareChangeSigResult> {
+        let src = self.doc_text(&params.uri).ok_or_else(|| invalid("讀不到檔案"))?;
+        let offset = analyze::byte_offset(&src, params.position.line, params.position.character);
+        let decl = refactor::signature_decl(&src, offset)
+            .ok_or_else(|| invalid("游標要放在函式或方法宣告的名稱上"))?;
+        Ok(PrepareChangeSigResult {
+            name: decl.name,
+            params: decl.params,
+        })
+    }
+
+    /// Change Signature 第二步：改宣告參數，重排全專案呼叫端引數。
+    pub async fn change_signature(&self, params: ChangeSigParams) -> Result<ChangeSigResult> {
+        let uri = params.uri;
+        let src = self.doc_text(&uri).ok_or_else(|| invalid("讀不到檔案"))?;
+        let offset = analyze::byte_offset(&src, params.position.line, params.position.character);
+        let decl = refactor::signature_decl(&src, offset)
+            .ok_or_else(|| invalid("游標要放在函式或方法宣告的名稱上"))?;
+        let specs: Vec<refactor::ParamSpec> = params
+            .params
+            .iter()
+            .map(|p| refactor::ParamSpec {
+                text: p.text.trim().to_string(),
+                source: p.source,
+            })
+            .filter(|p| !p.text.is_empty())
+            .collect();
+
+        let is_ctor = decl.name == "__construct";
+        let search_word = if is_ctor {
+            let fqn = analyze::scope_at(&src, offset)
+                .class_fqn
+                .ok_or_else(|| invalid("找不到所屬類別"))?;
+            fqn.rsplit('\\').next().unwrap_or_default().to_string()
+        } else {
+            decl.name.clone()
+        };
+
+        let mut per_file: HashMap<PathBuf, Vec<refactor::ByteEdit>> = HashMap::new();
+        let current_path = uri.to_file_path().ok();
+        let overlays = self.overlays();
+        for (path, line, col) in self.index.find_references(&search_word, &overlays, 2000) {
+            let same_file = Some(&path) == current_path.as_ref();
+            let text = if same_file {
+                src.clone()
+            } else {
+                match overlays.get(&path) {
+                    Some(t) => t.clone(),
+                    None => match std::fs::read_to_string(&path) {
+                        Ok(t) => t,
+                        Err(_) => continue,
+                    },
+                }
+            };
+            let off = analyze::byte_offset(&text, line, col);
+            if same_file && off >= decl.name_start && off < decl.name_end {
+                continue; // 宣告處本身
+            }
+            if let Some(edit) = refactor::call_args_edit(&text, off, &specs, is_ctor) {
+                per_file.entry(path).or_default().push(edit);
+            }
+        }
+
+        let new_content = specs
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
+        let mut own_edits = vec![(decl.content_start, decl.content_end, new_content)];
+        if let Some(cur) = &current_path {
+            own_edits.extend(per_file.remove(cur).unwrap_or_default());
+        }
+        own_edits.sort_by_key(|e| e.0);
+        changes.insert(uri.clone(), Self::byte_edits_to_text_edits(&src, &own_edits));
+        for (path, edits) in per_file {
+            let text = match overlays.get(&path) {
+                Some(t) => t.clone(),
+                None => match std::fs::read_to_string(&path) {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                },
+            };
+            let Ok(file_uri) = Url::from_file_path(&path) else {
+                continue;
+            };
+            changes.insert(file_uri, Self::byte_edits_to_text_edits(&text, &edits));
+        }
+        Ok(ChangeSigResult { changes })
+    }
+
+    /// Safe Delete 檢查：檔案頂層符號在專案其他地方的引用清單。
+    pub async fn safe_delete_check(&self, params: SafeDeleteParams) -> Result<SafeDeleteResult> {
+        let src = self.doc_text(&params.uri).ok_or_else(|| invalid("讀不到檔案"))?;
+        let names: Vec<String> = analyze::document_symbols(&src)
+            .into_iter()
+            .filter(|s| matches!(s.kind, "class" | "interface" | "trait" | "enum" | "function"))
+            .map(|s| s.name)
+            .collect();
+        let overlays = self.overlays();
+        let current_path = params.uri.to_file_path().ok();
+        let mut refs: Vec<Location> = Vec::new();
+        for name in &names {
+            for (path, line, col) in self.index.find_references(name, &overlays, 500) {
+                if Some(&path) == current_path.as_ref() {
+                    continue;
+                }
+                let Ok(file_uri) = Url::from_file_path(&path) else {
+                    continue;
+                };
+                refs.push(Location {
+                    uri: file_uri,
+                    range: Range::new(
+                        Position::new(line, col),
+                        Position::new(line, col + name.len() as u32),
+                    ),
+                });
+            }
+        }
+        Ok(SafeDeleteResult { names, refs })
+    }
 }
+
+fn invalid(msg: &str) -> tower_lsp::jsonrpc::Error {
+    tower_lsp::jsonrpc::Error::invalid_params(msg.to_string())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveClassParams {
+    pub uri: Url,
+    pub new_namespace: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveClassResult {
+    pub changes: HashMap<Url, Vec<TextEdit>>,
+    pub new_path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareChangeSigParams {
+    pub uri: Url,
+    pub position: Position,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrepareChangeSigResult {
+    pub name: String,
+    pub params: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeSigParamSpec {
+    pub text: String,
+    pub source: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeSigParams {
+    pub uri: Url,
+    pub position: Position,
+    pub params: Vec<ChangeSigParamSpec>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeSigResult {
+    pub changes: HashMap<Url, Vec<TextEdit>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafeDeleteParams {
+    pub uri: Url,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SafeDeleteResult {
+    pub names: Vec<String>,
+    pub refs: Vec<Location>,
+}
+
+/// 集合上「取出單一元素」的方法：回傳型別換軌到泛型元素。
+/// 涵蓋 Laravel Collection 與一般 ArrayAccess 慣例。
+const ELEMENT_METHODS: &[&str] = &[
+    "first", "last", "find", "firstWhere", "firstOrFail", "sole", "pop", "shift", "get",
+    "random", "current", "offsetGet",
+];
 
 const TYPE_KINDS: &[SymbolKind] = &[
     SymbolKind::Class,
@@ -735,6 +1234,7 @@ impl LanguageServer for Backend {
                     work_done_progress_options: Default::default(),
                 }),
                 workspace_symbol_provider: Some(OneOf::Left(true)),
+                inlay_hint_provider: Some(OneOf::Left(true)),
                 document_symbol_provider: Some(OneOf::Left(true)),
                 rename_provider: Some(OneOf::Right(RenameOptions {
                     prepare_provider: Some(true),
@@ -817,14 +1317,17 @@ impl LanguageServer for Backend {
 
         let items: Vec<CompletionItem> = match ctx {
             CompletionCtx::Member { chain, prefix } => {
-                let Some(class_fqn) = self.resolve_chain(&src, offset, &chain) else {
+                let class_fqns = self.resolve_chain_union(&src, offset, &chain);
+                if class_fqns.is_empty() {
                     return Ok(None);
-                };
-                self.index
-                    .members_of_inherited(&class_fqn)
+                }
+                // union 型別（if/else 分支合流）會有多個 class，成員合併、同名只留一份
+                let mut seen = std::collections::HashSet::new();
+                class_fqns
                     .iter()
-                    .filter(|(_, s)| starts_with(s, &prefix))
-                    .map(|(p, s)| Self::completion_item(p, s, true))
+                    .flat_map(|fqn| self.index.members_of_inherited(fqn))
+                    .filter(|(_, s)| starts_with(s, &prefix) && seen.insert(s.name.clone()))
+                    .map(|(p, s)| Self::completion_item(&p, &s, true))
                     .collect()
             }
             CompletionCtx::Static { class, prefix } => {
@@ -963,6 +1466,21 @@ impl LanguageServer for Backend {
         }
         let offset = start;
         let mut actions: Vec<CodeActionOrCommand> = Vec::new();
+
+        // Inline Variable：游標在變數上、函式內只有一次賦值時可行
+        if let Some((var, edits)) = refactor::inline_variable(&src, offset) {
+            let mut changes = HashMap::new();
+            changes.insert(uri.clone(), Self::byte_edits_to_text_edits(&src, &edits));
+            actions.push(CodeActionOrCommand::CodeAction(CodeAction {
+                title: format!("Inline Variable：{var}"),
+                kind: Some(CodeActionKind::REFACTOR_INLINE),
+                edit: Some(WorkspaceEdit {
+                    changes: Some(changes),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }));
+        }
 
         // Quick Fix：游標落在「未使用的導入」clause 所在行 → 移除該導入
         for f in crate::inspections::unused_use_imports(&src) {
@@ -1204,6 +1722,82 @@ impl LanguageServer for Backend {
             active_signature: Some(0),
             active_parameter: Some(active_param),
         }))
+    }
+
+    /// 參數名 inlay hints：掃文件所有呼叫端，解析 callee 的參數名，
+    /// 在每個位置引數前標 `name:`。同名變數（`$user` 對 `$user`）與具名引數不標。
+    async fn inlay_hint(&self, params: InlayHintParams) -> Result<Option<Vec<InlayHint>>> {
+        let uri = params.text_document.uri;
+        let Some(src) = self.doc_text(&uri) else {
+            return Ok(None);
+        };
+        let range_start = analyze::byte_offset(&src, params.range.start.line, params.range.start.character);
+        let range_end = analyze::byte_offset(&src, params.range.end.line, params.range.end.character);
+
+        let mut hints = Vec::new();
+        for site in analyze::call_arg_sites(&src) {
+            // 呼叫整段落在要求範圍外就跳過
+            let first = site.args.first().map(|a| a.start).unwrap_or(0);
+            let last = site.args.last().map(|a| a.start).unwrap_or(0);
+            if last < range_start || first > range_end {
+                continue;
+            }
+
+            let hits = self.resolve_word(&src, site.callee_offset);
+            let found = if site.is_new {
+                hits.iter()
+                    .find(|(_, s)| matches!(s.kind, SymbolKind::Class))
+                    .and_then(|(_, cls)| {
+                        self.find_member(&cls.fqn, "__construct").into_iter().next()
+                    })
+            } else {
+                hits.into_iter()
+                    .find(|(_, s)| matches!(s.kind, SymbolKind::Method | SymbolKind::Function))
+            };
+            let Some((path, sym)) = found else { continue };
+            let Some(info) = Url::from_file_path(&path)
+                .ok()
+                .and_then(|u| self.doc_text(&u))
+                .and_then(|text| analyze::declaration_info(&text, sym.line, sym.column))
+            else {
+                continue;
+            };
+            let param_names: Vec<(Option<String>, bool)> = analyze::split_params(&info.signature)
+                .iter()
+                .map(|p| (analyze::param_var_name(p), p.contains("...")))
+                .collect();
+
+            for (i, arg) in site.args.iter().enumerate() {
+                let Some((name, variadic)) = param_names.get(i) else {
+                    break; // 引數比參數多（呼叫端寫錯或解析失準），不再標
+                };
+                if *variadic {
+                    break; // 之後的引數都收進變長參數，逐一標名稱沒有意義
+                }
+                let Some(name) = name else { continue };
+                if arg.skip || arg.start < range_start || arg.start > range_end {
+                    continue;
+                }
+                if arg.text.trim() == format!("${name}") {
+                    continue; // 引數就是同名變數，提示是噪音
+                }
+                let (line, character) = analyze::position_at(&src, arg.start);
+                hints.push(InlayHint {
+                    position: Position::new(line, character),
+                    label: InlayHintLabel::String(format!("{name}:")),
+                    kind: Some(InlayHintKind::PARAMETER),
+                    text_edits: None,
+                    tooltip: None,
+                    padding_left: None,
+                    padding_right: Some(true),
+                    data: None,
+                });
+            }
+            if hints.len() >= 500 {
+                break; // 巨型檔案保底，避免回應爆量
+            }
+        }
+        Ok(Some(hints))
     }
 
     async fn symbol(

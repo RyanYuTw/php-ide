@@ -551,6 +551,154 @@ def main():
               all(d.get("severity") == 4 for d in typo_diags if d["message"].startswith("可能的錯字")),
               str(typo_diags))
 
+    # 5h. 泛型推導：@return User[] 的 foreach 元素、Collection<int, User> 的
+    # first() 取元素、docblock @var 泛型
+    gen_src = ("<?php\n\nnamespace App\\Http;\n\n"
+               "use App\\Models\\User;\n"
+               "use App\\Repositories\\UserRepository;\n"
+               "use App\\Support\\Collection;\n\n"
+               "class GenericDemo\n{\n"
+               "    public function run(): void\n    {\n"
+               "        $repo = new UserRepository();\n"
+               "        foreach ($repo->all() as $u) {\n"
+               "            $u->getName();\n"
+               "        }\n"
+               "        $repo->collect()->first()->setEmail('a@b.c');\n"
+               "        /** @var Collection<int, User> $c */\n"
+               "        $c->first()->getName();\n"
+               "    }\n}\n")
+    gen_uri = (FIXTURES / "GenericDemo.php").as_uri()
+    lsp.send("textDocument/didOpen", {
+        "textDocument": {"uri": gen_uri, "languageId": "php", "version": 1, "text": gen_src},
+    }, notification=True)
+    gdoc = {"textDocument": {"uri": gen_uri}}
+    items = lsp.send("textDocument/completion",
+                     {**gdoc, "position": pos(gen_src, "$u->getName", 4)})
+    labels = {i["label"] for i in (items or [])}
+    check("completion foreach over @return User[] → $u-> 是 User",
+          {"getName", "setEmail"} <= labels, str(labels))
+    items = lsp.send("textDocument/completion",
+                     {**gdoc, "position": pos(gen_src, "->setEmail('a@b.c')", 2)})
+    labels = {i["label"] for i in (items or [])}
+    check("completion Collection<int, User>->first()-> 是 User",
+          "setEmail" in labels, str(labels))
+    locs = lsp.send("textDocument/definition",
+                    {**gdoc, "position": pos(gen_src, "setEmail")})
+    files = [l["uri"].split("/")[-1] for l in (locs or [])]
+    check("definition first()->setEmail → User.php", "User.php" in files, str(files))
+    items = lsp.send("textDocument/completion",
+                     {**gdoc, "position": pos(gen_src, "$c->first()->getName", len("$c->first()->getNa"))})
+    labels = {i["label"] for i in (items or [])}
+    check("completion @var Collection<int, User> $c → first()-> 是 User",
+          "getName" in labels, str(labels))
+
+    # 5i. Union types：if/else 兩分支各 new 不同類別，合流後 $x-> 補全要同時列出兩邊成員
+    union_src = ("<?php\n\nnamespace App\\Http;\n\n"
+                "use App\\Models\\User;\n"
+                "use App\\Models\\Post;\n\n"
+                "class UnionDemo\n{\n"
+                "    public function run(bool $cond): void\n    {\n"
+                "        if ($cond) {\n"
+                "            $x = new User();\n"
+                "        } else {\n"
+                "            $x = new Post();\n"
+                "        }\n"
+                "        $x->getName();\n"
+                "    }\n}\n")
+    union_uri = (FIXTURES / "UnionDemo.php").as_uri()
+    lsp.send("textDocument/didOpen", {
+        "textDocument": {"uri": union_uri, "languageId": "php", "version": 1, "text": union_src},
+    }, notification=True)
+    udoc = {"textDocument": {"uri": union_uri}}
+    items = lsp.send("textDocument/completion",
+                     {**udoc, "position": pos(union_src, "$x->getName", 4)})
+    labels = {i["label"] for i in (items or [])}
+    check("completion if/else 分支合流 → $x-> 同時有 User 與 Post 的成員",
+          {"getName", "setEmail", "title", "touch"} <= labels, str(labels))
+
+    # 5j. 重構：Inline Variable（codeAction）、Change Signature、Move Class、
+    # Safe Delete 檢查（自訂方法）
+    ref_src = ("<?php\n\nnamespace App\\Http;\n\n"
+               "class RefactorDemo\n{\n"
+               "    public function calc(int $a, int $b): int\n    {\n"
+               "        $total = $a + $b;\n"
+               "        return $total * 2;\n"
+               "    }\n\n"
+               "    public function run(): void\n    {\n"
+               "        $this->calc(1, 2);\n"
+               "    }\n}\n")
+    ref_uri = (FIXTURES / "RefactorDemo.php").as_uri()
+    lsp.send("textDocument/didOpen", {
+        "textDocument": {"uri": ref_uri, "languageId": "php", "version": 1, "text": ref_src},
+    }, notification=True)
+    rdoc = {"textDocument": {"uri": ref_uri}}
+
+    p = pos(ref_src, "$total * 2", 2)
+    actions = lsp.send("textDocument/codeAction",
+                       {**rdoc, "range": {"start": p, "end": p},
+                        "context": {"diagnostics": []}}) or []
+    inline = next((a for a in actions if a["title"].startswith("Inline Variable")), None)
+    check("codeAction 提供 Inline Variable", inline is not None,
+          str([a["title"] for a in actions]))
+    if inline:
+        texts = [e["newText"] for e in inline["edit"]["changes"][ref_uri]]
+        check("Inline Variable 以 $a + $b 取代並刪宣告",
+              "" in texts and any("$a + $b" in t for t in texts), str(texts))
+
+    prep = lsp.send("phpls/prepareChangeSignature",
+                    {"uri": ref_uri, "position": pos(ref_src, "calc(int $a")})
+    check("prepareChangeSignature 回參數清單",
+          prep and prep["params"] == ["int $a", "int $b"], str(prep))
+    sig = lsp.send("phpls/changeSignature", {
+        "uri": ref_uri, "position": pos(ref_src, "calc(int $a"),
+        "params": [{"text": "int $b", "source": 1}, {"text": "int $a", "source": 0}],
+    })
+    sig_texts = [e["newText"] for e in (sig or {}).get("changes", {}).get(ref_uri, [])]
+    check("changeSignature 重排宣告與呼叫端",
+          "int $b, int $a" in sig_texts and "(2, 1)" in sig_texts, str(sig_texts))
+
+    mv = lsp.send("phpls/moveClass",
+                  {"uri": (FIXTURES / "app" / "Support" / "Collection.php").as_uri(),
+                   "newNamespace": "App\\Utils"})
+    mv_changes = (mv or {}).get("changes", {})
+    repo_uri = (FIXTURES / "app" / "Repositories" / "UserRepository.php").as_uri()
+    repo_texts = [e["newText"] for e in mv_changes.get(repo_uri, [])]
+    check("moveClass 更新引用檔的 use 與 docblock FQN",
+          any("App\\Utils\\Collection" in t for t in repo_texts),
+          str(mv_changes.keys()) + str(repo_texts))
+
+    sd = lsp.send("phpls/safeDeleteCheck",
+                  {"uri": (FIXTURES / "app" / "Models" / "User.php").as_uri()})
+    check("safeDeleteCheck 找到 User 的外部引用",
+          sd and len(sd["refs"]) > 0 and "User" in sd["names"], str(sd)[:200])
+
+    # 5k. Inlay hints：呼叫端引數前標參數名，同名變數不標
+    inlay_src = ("<?php\n\nnamespace App\\Http;\n\n"
+                 "class InlayDemo\n{\n"
+                 "    public function calc(int $count, string $label): int\n    {\n"
+                 "        return $count;\n"
+                 "    }\n\n"
+                 "    public function run(string $label): void\n    {\n"
+                 "        $this->calc(42, $label);\n"
+                 "    }\n}\n")
+    inlay_uri = (FIXTURES / "InlayDemo.php").as_uri()
+    lsp.send("textDocument/didOpen", {
+        "textDocument": {"uri": inlay_uri, "languageId": "php", "version": 1, "text": inlay_src},
+    }, notification=True)
+    last_line = inlay_src.count("\n")
+    hints = lsp.send("textDocument/inlayHint", {
+        "textDocument": {"uri": inlay_uri},
+        "range": {"start": {"line": 0, "character": 0},
+                  "end": {"line": last_line, "character": 0}},
+    }) or []
+    labels = [h["label"] for h in hints]
+    check("inlayHint 對字面值引數標參數名", "count:" in labels, str(hints)[:200])
+    check("inlayHint 同名變數引數不標", "label:" not in labels, str(labels))
+    if "count:" in labels:
+        h = next(h for h in hints if h["label"] == "count:")
+        check("inlayHint 位置在引數起點", h["position"] == pos(inlay_src, "42"),
+              f'{h["position"]} vs {pos(inlay_src, "42")}')
+
     # 6. workspace/symbol
     syms = lsp.send("workspace/symbol", {"query": "slugify"})
     names = [s["name"] for s in (syms or [])]

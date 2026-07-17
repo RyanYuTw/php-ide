@@ -1,6 +1,7 @@
 mod analyze;
 mod backend;
 mod inspections;
+mod refactor;
 
 use backend::Backend;
 use tower_lsp::{LspService, Server};
@@ -9,6 +10,11 @@ use tower_lsp::{LspService, Server};
 async fn main() {
     let stdin = tokio::io::stdin();
     let stdout = tokio::io::stdout();
-    let (service, socket) = LspService::new(Backend::new);
+    let (service, socket) = LspService::build(Backend::new)
+        .custom_method("phpls/moveClass", Backend::move_class)
+        .custom_method("phpls/prepareChangeSignature", Backend::prepare_change_signature)
+        .custom_method("phpls/changeSignature", Backend::change_signature)
+        .custom_method("phpls/safeDeleteCheck", Backend::safe_delete_check)
+        .finish();
     Server::new(stdin, stdout, socket).serve(service).await;
 }
