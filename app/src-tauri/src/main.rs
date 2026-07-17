@@ -2,13 +2,18 @@
 
 mod db;
 mod debug;
+mod fmt;
 mod git;
 mod history;
+mod laravel;
 mod lsp;
+mod http;
+mod phpstan;
 mod phpunit;
 mod plugins;
 mod pty;
 mod sidecar;
+mod ssh_tunnel;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -84,15 +89,75 @@ struct SearchHit {
     text: String,
 }
 
-/// 全域文字搜尋：大小寫不敏感子字串，遵循 .gitignore，跳過二進位與大檔。
+/// 找出所有出現位置（byte offset）。ci 為 ASCII 大小寫不敏感，命中不重疊。
+fn find_all(hay: &str, needle: &str, ci: bool) -> Vec<usize> {
+    if needle.is_empty() || needle.len() > hay.len() {
+        return Vec::new();
+    }
+    let (h, n) = (hay.as_bytes(), needle.as_bytes());
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + n.len() <= h.len() {
+        let w = &h[i..i + n.len()];
+        let hit = if ci { w.eq_ignore_ascii_case(n) } else { w == n };
+        if hit && hay.is_char_boundary(i) {
+            out.push(i);
+            i += n.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// 逗號分隔的 glob 清單（`*.php, !vendor/**`）→ ignore crate 的 Override（whitelist 語意，
+/// `!` 開頭為排除）。純檔名模式（不含 `/`）補成 `**/名稱` 讓子目錄也吃得到。
+fn build_file_mask(root: &str, mask: &str) -> Result<ignore::overrides::Override, String> {
+    let mut builder = ignore::overrides::OverrideBuilder::new(root);
+    for part in mask.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (neg, pat) = match part.strip_prefix('!') {
+            Some(rest) => ("!", rest),
+            None => ("", part),
+        };
+        let pat = if pat.contains('/') { pat.to_string() } else { format!("**/{pat}") };
+        builder.add(&format!("{neg}{pat}")).map_err(|e| format!("檔名模式無效：{e}"))?;
+    }
+    builder.build().map_err(|e| format!("檔名模式無效：{e}"))
+}
+
+/// 全域文字搜尋：子字串或 regex 比對（可切大小寫敏感）、可選檔名 glob 過濾，
+/// 遵循 .gitignore，跳過二進位與大檔。
 #[tauri::command]
-fn search_text(root: String, query: String) -> Result<Vec<SearchHit>, String> {
-    let needle = query.to_lowercase();
-    if needle.is_empty() {
+fn search_text(
+    root: String,
+    query: String,
+    case_sensitive: bool,
+    regex_mode: bool,
+    file_mask: Option<String>,
+) -> Result<Vec<SearchHit>, String> {
+    if query.is_empty() {
         return Ok(Vec::new());
     }
+    let re = if regex_mode {
+        Some(
+            regex::RegexBuilder::new(&query)
+                .case_insensitive(!case_sensitive)
+                .build()
+                .map_err(|e| format!("regex 語法錯誤：{e}"))?,
+        )
+    } else {
+        None
+    };
+    let mut walk = ignore::WalkBuilder::new(&root);
+    if let Some(mask) = file_mask.as_deref().filter(|m| !m.trim().is_empty()) {
+        walk.overrides(build_file_mask(&root, mask)?);
+    }
     let mut hits = Vec::new();
-    'walk: for entry in ignore::WalkBuilder::new(&root).build() {
+    'walk: for entry in walk.build() {
         let Ok(e) = entry else { continue };
         if !e.file_type().is_some_and(|t| t.is_file()) {
             continue;
@@ -110,9 +175,12 @@ fn search_text(root: String, query: String) -> Result<Vec<SearchHit>, String> {
             Err(_) => continue,
         };
         for (i, line) in content.lines().enumerate() {
-            let lower = line.to_lowercase();
-            if let Some(byte_col) = lower.find(&needle) {
-                let column = lower[..byte_col].chars().count() as u32;
+            let cols: Vec<usize> = match &re {
+                Some(re) => re.find_iter(line).map(|m| m.start()).collect(),
+                None => find_all(line, &query, !case_sensitive),
+            };
+            for byte_col in cols {
+                let column = line[..byte_col].chars().count() as u32;
                 hits.push(SearchHit {
                     path: rel.clone(),
                     line: i as u32,
@@ -126,6 +194,46 @@ fn search_text(root: String, query: String) -> Result<Vec<SearchHit>, String> {
         }
     }
     Ok(hits)
+}
+
+/// 全專案取代（未開啟分頁的檔案走這裡）：整檔取代後寫回，回傳取代筆數。
+/// regex 模式的 replacement 支援 `$1` 群組引用。
+#[tauri::command]
+fn replace_in_file(
+    path: String,
+    query: String,
+    replacement: String,
+    case_sensitive: bool,
+    regex_mode: bool,
+) -> Result<u32, String> {
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    if regex_mode {
+        let re = regex::RegexBuilder::new(&query)
+            .case_insensitive(!case_sensitive)
+            .build()
+            .map_err(|e| format!("regex 語法錯誤：{e}"))?;
+        let count = re.find_iter(&text).count() as u32;
+        if count == 0 {
+            return Ok(0);
+        }
+        let out = re.replace_all(&text, replacement.as_str());
+        std::fs::write(&path, out.as_bytes()).map_err(|e| e.to_string())?;
+        return Ok(count);
+    }
+    let positions = find_all(&text, &query, !case_sensitive);
+    if positions.is_empty() {
+        return Ok(0);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for &p in &positions {
+        out.push_str(&text[last..p]);
+        out.push_str(&replacement);
+        last = p + query.len();
+    }
+    out.push_str(&text[last..]);
+    std::fs::write(&path, out).map_err(|e| e.to_string())?;
+    Ok(positions.len() as u32)
 }
 
 #[derive(Serialize, Debug)]
@@ -227,6 +335,12 @@ fn create_dir(path: String) -> Result<(), String> {
     std::fs::create_dir(&path).map_err(|e| e.to_string())
 }
 
+/// 遞迴建目錄（已存在不算錯）；Move Class 搬檔到新 namespace 目錄用。
+#[tauri::command]
+fn ensure_dir(path: String) -> Result<(), String> {
+    std::fs::create_dir_all(&path).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn rename_path(from: String, to: String) -> Result<(), String> {
     if std::path::Path::new(&to).exists() {
@@ -292,13 +406,90 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.php"), "<?php\nfunction getName() {}\n").unwrap();
         std::fs::write(dir.join("b.bin"), [0u8, 1, 2]).unwrap();
-        let hits = super::search_text(dir.to_string_lossy().into_owned(), "GETNAME".into()).unwrap();
+        let hits =
+            super::search_text(dir.to_string_lossy().into_owned(), "GETNAME".into(), false, false, None).unwrap();
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(hits.len(), 1, "{hits:?}");
         assert_eq!(hits[0].path, "a.php");
         assert_eq!(hits[0].line, 1);
         assert_eq!(hits[0].column, 9);
         assert!(hits[0].text.contains("getName"));
+    }
+
+    #[test]
+    fn search_text_case_sensitive_and_multiple_per_line() {
+        let dir = std::env::temp_dir().join(format!("st-cs-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.php"), "<?php\n$name = getName(); // name Name\n").unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        let ci = super::search_text(root.clone(), "name".into(), false, false, None).unwrap();
+        assert_eq!(ci.len(), 4, "{ci:?}"); // $name、getName、name、Name
+        let cs = super::search_text(root, "name".into(), true, false, None).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(cs.len(), 2, "{cs:?}"); // $name、註解 name
+        assert_eq!((cs[0].line, cs[0].column), (1, 1));
+    }
+
+    #[test]
+    fn replace_in_file_rewrites_all_matches() {
+        let dir = std::env::temp_dir().join(format!("rp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.php");
+        std::fs::write(&file, "<?php\n$oldName = 1; echo $oldName; // OLDNAME\n").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let n = super::replace_in_file(path.clone(), "oldName".into(), "newName".into(), true, false).unwrap();
+        assert_eq!(n, 2);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("$newName = 1; echo $newName; // OLDNAME"), "{text}");
+        let n = super::replace_in_file(path, "OLDNAME".into(), "done".into(), false, false).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn search_text_regex_and_file_mask() {
+        let dir = std::env::temp_dir().join(format!("st-re-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a.php"), "<?php\nfunction getName() {}\nfunction getEmail() {}\n").unwrap();
+        std::fs::write(dir.join("b.js"), "function getName() {}\n").unwrap();
+        std::fs::write(dir.join("sub").join("c.php"), "<?php\nfunction getAge() {}\n").unwrap();
+        let root = dir.to_string_lossy().into_owned();
+
+        // regex：get\w+ 三個 php/js 檔共 4 筆
+        let hits = super::search_text(root.clone(), r"get\w+".into(), true, true, None).unwrap();
+        assert_eq!(hits.len(), 4, "{hits:?}");
+
+        // 檔名過濾：*.php 只剩 php 檔（含子目錄），js 檔被濾掉
+        let hits =
+            super::search_text(root.clone(), "getName".into(), true, false, Some("*.php".into())).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].path, "a.php");
+
+        // 排除模式：*.php 但 !sub/** 濾掉子目錄
+        let hits = super::search_text(
+            root.clone(), r"function".into(), true, true, Some("*.php, !sub/**".into()),
+        ).unwrap();
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        assert!(hits.iter().all(|h| h.path == "a.php"), "{hits:?}");
+
+        // 壞 regex 回錯誤而非 panic
+        let err = super::search_text(root, "[".into(), true, true, None);
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn replace_in_file_regex_with_groups() {
+        let dir = std::env::temp_dir().join(format!("rp-re-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.php");
+        std::fs::write(&file, "<?php\n$user->getName();\n$user->getEmail();\n").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let n = super::replace_in_file(path, r"get(\w+)\(\)".into(), "fetch$1()".into(), true, true).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(n, 2);
+        assert!(text.contains("fetchName()") && text.contains("fetchEmail()"), "{text}");
     }
 }
 
@@ -374,11 +565,17 @@ fn main() {
             list_dir,
             list_files,
             search_text,
+            replace_in_file,
+            fmt::csfixer_format,
+            laravel::laravel_scan,
+            phpstan::phpstan_analyze,
+            http::http_request,
             todo_scan,
             read_file,
             write_file,
             create_file,
             create_dir,
+            ensure_dir,
             rename_path,
             delete_path,
             lsp::lsp_start,
@@ -386,6 +583,7 @@ fn main() {
             pty::pty_spawn,
             pty::pty_write,
             pty::pty_resize,
+            pty::pty_kill,
             debug::dbg_listen,
             debug::dbg_send,
             db::db_connect,
@@ -397,6 +595,24 @@ fn main() {
             history::history_read,
             history::history_diff,
             git::git_branch,
+            git::git_branches,
+            git::git_checkout,
+            git::git_ahead_behind,
+            git::git_pull,
+            git::git_push,
+            git::git_fetch,
+            git::git_log_file,
+            git::git_show_commit_file,
+            git::git_log_repo,
+            git::git_show_commit,
+            git::git_diff_files,
+            git::git_hunk_details,
+            git::git_blame,
+            git::git_stash_list,
+            git::git_stash_push,
+            git::git_stash_apply,
+            git::git_stash_drop,
+            git::git_stash_show,
             git::git_status,
             git::git_diff_file,
             git::git_diff_unified,

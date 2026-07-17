@@ -1,4 +1,4 @@
-//! Git 整合：spawn git CLI（分支、狀態、行級 diff、commit）。
+//! Git 整合：spawn git CLI（分支、狀態、行級 diff、commit、遠端操作、歷史、blame）。
 
 use serde::Serialize;
 use std::process::Command;
@@ -8,6 +8,8 @@ fn git(dir: &str, args: &[&str]) -> Result<String, String> {
         .arg("-C")
         .arg(dir)
         .args(args)
+        // 憑證走系統 credential helper / ssh-agent；缺憑證直接失敗而非掛在互動提示
+        .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
@@ -108,6 +110,279 @@ pub fn git_commit(root: String, message: String) -> Result<String, String> {
     git(&root, &["commit", "-m", &message]).map(|s| s.trim().to_string())
 }
 
+#[derive(Serialize, Debug)]
+pub struct BranchInfo {
+    pub name: String,
+    pub current: bool,
+}
+
+#[tauri::command]
+pub fn git_branches(root: String) -> Result<Vec<BranchInfo>, String> {
+    let current = git_branch(root.clone())?;
+    let out = git(&root, &["for-each-ref", "refs/heads", "--format=%(refname:short)"])?;
+    Ok(out
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| BranchInfo { name: l.to_string(), current: l == current })
+        .collect())
+}
+
+/// 切換分支；create 為 true 時建新分支再切過去。
+#[tauri::command]
+pub fn git_checkout(root: String, branch: String, create: bool) -> Result<(), String> {
+    if create {
+        git(&root, &["checkout", "-b", &branch]).map(|_| ())
+    } else {
+        git(&root, &["checkout", &branch]).map(|_| ())
+    }
+}
+
+/// 目前分支對 upstream 的 ahead/behind；沒有 upstream 回 None。
+#[tauri::command]
+pub fn git_ahead_behind(root: String) -> Result<Option<(u32, u32)>, String> {
+    let Ok(out) = git(&root, &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"]) else {
+        return Ok(None); // 無 upstream
+    };
+    let mut it = out.split_whitespace();
+    let ahead = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let behind = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    Ok(Some((ahead, behind)))
+}
+
+#[tauri::command]
+pub fn git_pull(root: String) -> Result<String, String> {
+    git(&root, &["pull"]).map(|s| s.trim().to_string())
+}
+
+/// push；沒有 upstream 時自動 `push -u origin <branch>`。
+#[tauri::command]
+pub fn git_push(root: String) -> Result<String, String> {
+    match git(&root, &["push"]) {
+        Ok(s) => Ok(s.trim().to_string()),
+        Err(e) if e.contains("no upstream") || e.contains("--set-upstream") => {
+            let branch = git_branch(root.clone())?;
+            git(&root, &["push", "-u", "origin", &branch]).map(|s| s.trim().to_string())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[tauri::command]
+pub fn git_fetch(root: String) -> Result<(), String> {
+    git(&root, &["fetch", "--prune"]).map(|_| ())
+}
+
+#[derive(Serialize, Debug)]
+pub struct LogEntry {
+    pub hash: String,
+    pub date: String,
+    pub author: String,
+    pub subject: String,
+}
+
+/// 單檔提交歷史（--follow 跨改名），最多 200 筆。
+#[tauri::command]
+pub fn git_log_file(root: String, path: String) -> Result<Vec<LogEntry>, String> {
+    let out = git(&root, &[
+        "log", "--follow", "-200", "--date=short",
+        "--pretty=format:%h%x09%ad%x09%an%x09%s", "--", &path,
+    ])?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(4, '\t');
+            Some(LogEntry {
+                hash: f.next()?.to_string(),
+                date: f.next()?.to_string(),
+                author: f.next()?.to_string(),
+                subject: f.next().unwrap_or("").to_string(),
+            })
+        })
+        .collect())
+}
+
+/// 某次 commit 對單檔的 unified diff（檔案歷史點開用）。
+#[tauri::command]
+pub fn git_show_commit_file(root: String, hash: String, path: String) -> Result<String, String> {
+    git(&root, &["show", "--no-color", "--format=%h %ad %an%n%s%n", "--date=short", &hash, "--", &path])
+}
+
+/// 全 repo 提交歷史（Git 面板「Commit 歷史」用），最多 300 筆。
+#[tauri::command]
+pub fn git_log_repo(root: String) -> Result<Vec<LogEntry>, String> {
+    let out = git(&root, &[
+        "log", "-300", "--date=short",
+        "--pretty=format:%h%x09%ad%x09%an%x09%s",
+    ])?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(4, '\t');
+            Some(LogEntry {
+                hash: f.next()?.to_string(),
+                date: f.next()?.to_string(),
+                author: f.next()?.to_string(),
+                subject: f.next().unwrap_or("").to_string(),
+            })
+        })
+        .collect())
+}
+
+/// 某次 commit 的完整 diff（含變更檔案統計）。
+#[tauri::command]
+pub fn git_show_commit(root: String, hash: String) -> Result<String, String> {
+    git(&root, &[
+        "show", "--no-color", "--stat", "--patch",
+        "--format=%h %ad %an%n%s%n", "--date=short", &hash,
+    ])
+}
+
+/// 任意兩個檔案的 unified diff（`--no-index`，不需在 repo 內；有差異時 exit 1 不算錯）。
+#[tauri::command]
+pub fn git_diff_files(a: String, b: String) -> Result<String, String> {
+    let out = Command::new("git")
+        .args(["diff", "--no-color", "--no-index", "--"])
+        .arg(&a)
+        .arg(&b)
+        .output()
+        .map_err(|e| e.to_string())?;
+    // exit 0=相同、1=有差異；其餘才是錯誤
+    if !out.status.success() && out.status.code() != Some(1) {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// 整檔 blame（工作區內容）。
+#[tauri::command]
+pub fn git_blame(root: String, path: String) -> Result<String, String> {
+    git(&root, &["blame", "--date=short", "--", &path])
+}
+
+#[derive(Serialize, Debug)]
+pub struct StashEntry {
+    pub index: u32,
+    pub date: String, // 相對時間（2 hours ago）
+    pub message: String,
+}
+
+#[tauri::command]
+pub fn git_stash_list(root: String) -> Result<Vec<StashEntry>, String> {
+    let out = git(&root, &["stash", "list", "--format=%gd%x09%cr%x09%gs"])?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(3, '\t');
+            let index = f.next()?
+                .trim_start_matches("stash@{")
+                .trim_end_matches('}')
+                .parse()
+                .ok()?;
+            Some(StashEntry {
+                index,
+                date: f.next()?.to_string(),
+                message: f.next().unwrap_or("").to_string(),
+            })
+        })
+        .collect())
+}
+
+/// stash 目前全部變更（含 untracked，-u）。
+#[tauri::command]
+pub fn git_stash_push(root: String, message: Option<String>) -> Result<String, String> {
+    let mut args = vec!["stash", "push", "-u"];
+    let msg = message.filter(|m| !m.trim().is_empty());
+    if let Some(m) = &msg {
+        args.extend(["-m", m]);
+    }
+    git(&root, &args).map(|s| s.trim().to_string())
+}
+
+/// 套用 stash；pop 為 true 時套用後刪除該筆。
+#[tauri::command]
+pub fn git_stash_apply(root: String, index: u32, pop: bool) -> Result<String, String> {
+    let sref = format!("stash@{{{index}}}");
+    let cmd = if pop { "pop" } else { "apply" };
+    git(&root, &["stash", cmd, &sref]).map(|s| s.trim().to_string())
+}
+
+#[tauri::command]
+pub fn git_stash_drop(root: String, index: u32) -> Result<(), String> {
+    git(&root, &["stash", "drop", &format!("stash@{{{index}}}")]).map(|_| ())
+}
+
+/// 單筆 stash 的 unified diff（含 untracked 檔）。
+#[tauri::command]
+pub fn git_stash_show(root: String, index: u32) -> Result<String, String> {
+    let sref = format!("stash@{{{index}}}");
+    // --include-untracked 需要較新 git；失敗退回不含 untracked 的版本
+    git(&root, &["stash", "show", "-p", "--no-color", "--include-untracked", &sref])
+        .or_else(|_| git(&root, &["stash", "show", "-p", "--no-color", &sref]))
+}
+
+/// 單一 hunk 的還原資訊：gutter 標記位置（與 DiffHunk 同語意）+ HEAD 側原文。
+#[derive(Serialize, Debug, PartialEq)]
+pub struct HunkDetail {
+    pub kind: String, // added | modified | deleted
+    pub start: u32,   // 0-based 標記起點（同 parse_hunks 的 start）
+    pub count: u32,   // 標記行數（deleted 恆為 1）
+    pub old_text: String, // HEAD 側內容（added 為空字串）
+}
+
+/// 單檔對 HEAD 的 hunk 明細（gutter「還原變更區塊」用）。
+/// 磁碟內容對 HEAD，編輯器未存檔的變更不計——前端要先確認分頁不是 dirty。
+#[tauri::command]
+pub fn git_hunk_details(path: String) -> Result<Vec<HunkDetail>, String> {
+    let dir = std::path::Path::new(&path)
+        .parent()
+        .ok_or("路徑沒有上層目錄")?
+        .to_string_lossy()
+        .into_owned();
+    let out = git(&dir, &["diff", "--unified=0", "--no-color", "--", &path])?;
+    let mut details = Vec::new();
+    let mut lines = out.lines().peekable();
+    while let Some(line) = lines.next() {
+        if !line.starts_with("@@") {
+            continue;
+        }
+        let mut tokens = line.split(' ');
+        let (Some(minus), Some(plus)) = (
+            tokens.clone().find(|t| t.starts_with('-')),
+            tokens.find(|t| t.starts_with('+')),
+        ) else {
+            continue;
+        };
+        let (_, old_count) = parse_range(&minus[1..]);
+        let (new_start, new_count) = parse_range(&plus[1..]);
+        // 標記位置語意與 parse_hunks 一致，前端才能用 gutter 行號對回同一個 hunk
+        let (kind, start, count) = if old_count == 0 {
+            ("added", new_start.saturating_sub(1), new_count)
+        } else if new_count == 0 {
+            ("deleted", new_start, 1)
+        } else {
+            ("modified", new_start.saturating_sub(1), new_count)
+        };
+        // unified=0：標頭後接連續的 -/+ 內容行（「\ No newline」註記跳過）
+        let mut old_lines = Vec::new();
+        while let Some(next) = lines.peek() {
+            if next.starts_with('-') && !next.starts_with("---") {
+                old_lines.push(lines.next().unwrap()[1..].to_string());
+            } else if next.starts_with('+') || next.starts_with('\\') {
+                lines.next();
+            } else {
+                break;
+            }
+        }
+        details.push(HunkDetail {
+            kind: kind.into(),
+            start,
+            count,
+            old_text: old_lines.join("\n"),
+        });
+    }
+    Ok(details)
+}
+
 /// 解析 `@@ -a[,b] +c[,d] @@` hunk 標頭。
 fn parse_hunks(diff: &str) -> Vec<DiffHunk> {
     let mut hunks = Vec::new();
@@ -168,6 +443,57 @@ mod tests {
         assert_eq!(hunks[0], DiffHunk { kind: "added".into(), start: 3, count: 2 });
         assert_eq!(hunks[1], DiffHunk { kind: "modified".into(), start: 11, count: 2 });
         assert_eq!(hunks[2].kind, "deleted");
+    }
+
+    #[test]
+    fn hunk_details_end_to_end() {
+        let dir = std::env::temp_dir().join(format!("git-hunk-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        for args in [
+            vec!["init", "-q"],
+            vec!["config", "user.email", "t@t"],
+            vec!["config", "user.name", "t"],
+        ] {
+            git(&root, &args).unwrap();
+        }
+        let file = dir.join("f.txt");
+        std::fs::write(&file, "a\nb\nc\nd\n").unwrap();
+        git(&root, &["add", "-A"]).unwrap();
+        git(&root, &["commit", "-qm", "init"]).unwrap();
+        // b→B（modified）、刪掉 c（deleted）、尾端加 e（added）
+        std::fs::write(&file, "a\nB\nd\ne\n").unwrap();
+        let details = git_hunk_details(file.to_string_lossy().into_owned()).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(details.len(), 2, "{details:?}"); // b→B 與刪 c 相鄰，unified=0 合成一個 hunk
+        assert_eq!(details[0].kind, "modified");
+        assert_eq!(details[0].start, 1);
+        assert_eq!(details[0].old_text, "b\nc");
+        assert_eq!(details[1], HunkDetail {
+            kind: "added".into(), start: 3, count: 1, old_text: String::new(),
+        });
+    }
+
+    #[test]
+    fn diff_files_no_index_works_outside_repo() {
+        let dir = std::env::temp_dir().join(format!("git-noindex-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.txt");
+        let b = dir.join("b.txt");
+        std::fs::write(&a, "x\n").unwrap();
+        std::fs::write(&b, "y\n").unwrap();
+        let out = git_diff_files(
+            a.to_string_lossy().into_owned(),
+            b.to_string_lossy().into_owned(),
+        )
+        .unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(out.contains("-x") && out.contains("+y"), "{out}");
+        // 相同內容 → 空輸出
+        assert_eq!(
+            git_diff_files("/etc/hosts".into(), "/etc/hosts".into()).unwrap(),
+            ""
+        );
     }
 
     #[test]
@@ -238,6 +564,96 @@ mod tests {
         let entries = git_status(root.clone()).unwrap();
         assert_eq!(entries.len(), 1, "{entries:?}");
         assert!(entries[0].path == "new.txt" && entries[0].status == "??", "{entries:?}");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn branches_checkout_log_and_blame() {
+        let dir = std::env::temp_dir().join(format!("git-br-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "t@t"],
+            vec!["config", "user.name", "tester"],
+        ] {
+            git(&root, &args).unwrap();
+        }
+        std::fs::write(dir.join("f.txt"), "one\n").unwrap();
+        git(&root, &["add", "-A"]).unwrap();
+        git(&root, &["commit", "-qm", "first"]).unwrap();
+
+        // 建分支並切換
+        git_checkout(root.clone(), "feature".into(), true).unwrap();
+        let branches = git_branches(root.clone()).unwrap();
+        assert_eq!(branches.len(), 2, "{branches:?}");
+        assert!(branches.iter().any(|b| b.name == "feature" && b.current));
+        git_checkout(root.clone(), "main".into(), false).unwrap();
+        assert_eq!(git_branch(root.clone()).unwrap(), "main");
+
+        // 第二個 commit 後看單檔歷史與該次 diff
+        std::fs::write(dir.join("f.txt"), "one\ntwo\n").unwrap();
+        git(&root, &["add", "-A"]).unwrap();
+        git(&root, &["commit", "-qm", "second"]).unwrap();
+        let log = git_log_file(root.clone(), "f.txt".into()).unwrap();
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert_eq!(log[0].subject, "second");
+        assert_eq!(log[0].author, "tester");
+        let show = git_show_commit_file(root.clone(), log[0].hash.clone(), "f.txt".into()).unwrap();
+        assert!(show.contains("+two"), "{show}");
+
+        // blame 每行都有作者
+        let blame = git_blame(root.clone(), "f.txt".into()).unwrap();
+        assert_eq!(blame.lines().count(), 2, "{blame}");
+        assert!(blame.contains("tester"));
+
+        // 本地 repo 無 upstream：ahead_behind 回 None
+        assert_eq!(git_ahead_behind(root.clone()).unwrap(), None);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn stash_push_list_show_pop_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("git-stash-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "t@t"],
+            vec!["config", "user.name", "t"],
+        ] {
+            git(&root, &args).unwrap();
+        }
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        git(&root, &["add", "-A"]).unwrap();
+        git(&root, &["commit", "-qm", "init"]).unwrap();
+
+        // 修改已追蹤檔 + untracked 檔 → stash 後 working tree 應乾淨
+        std::fs::write(dir.join("f.txt"), "a\nb\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "x\n").unwrap();
+        git_stash_push(root.clone(), Some("wip 測試".into())).unwrap();
+        assert!(git_status(root.clone()).unwrap().is_empty());
+
+        let list = git_stash_list(root.clone()).unwrap();
+        assert_eq!(list.len(), 1, "{list:?}");
+        assert_eq!(list[0].index, 0);
+        assert!(list[0].message.contains("wip 測試"), "{list:?}");
+
+        let diff = git_stash_show(root.clone(), 0).unwrap();
+        assert!(diff.contains("+b"), "{diff}");
+
+        // pop 還原變更並清掉該筆
+        git_stash_apply(root.clone(), 0, true).unwrap();
+        let entries = git_status(root.clone()).unwrap();
+        assert_eq!(entries.len(), 2, "{entries:?}");
+        assert!(git_stash_list(root.clone()).unwrap().is_empty());
+
+        // 再 stash 一次改用 drop 丟棄
+        git_stash_push(root.clone(), None).unwrap();
+        git_stash_drop(root.clone(), 0).unwrap();
+        assert!(git_stash_list(root.clone()).unwrap().is_empty());
 
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -16,4 +16,8 @@ anyhow.workspace = true
 ignore.workspace = true
 portable-pty = "0.9"
 base64 = "0.22"
+regex = "1"
 mysql = { version = "28.0.0", default-features = false, features = ["default-rust"] }
+postgres = "0.19"
+rusqlite = { version = "0.31", features = ["bundled"] }
+ureq = "2"
