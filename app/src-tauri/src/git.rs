@@ -101,13 +101,55 @@ pub fn git_diff_file(path: String) -> Result<Vec<DiffHunk>, String> {
     Ok(parse_hunks(&out))
 }
 
-/// commit 已 stage 的變更（stage 與否由面板逐檔控制）。
+/// commit 已 stage 的變更（stage 與否由面板逐檔控制）；amend 修正上一個 commit。
 #[tauri::command]
-pub fn git_commit(root: String, message: String) -> Result<String, String> {
+pub fn git_commit(root: String, message: String, amend: bool) -> Result<String, String> {
     if message.trim().is_empty() {
         return Err("commit 訊息不可為空".into());
     }
-    git(&root, &["commit", "-m", &message]).map(|s| s.trim().to_string())
+    let mut args = vec!["commit", "-m", &message];
+    if amend {
+        args.push("--amend");
+    }
+    git(&root, &args).map(|s| s.trim().to_string())
+}
+
+/// 上一個 commit 的完整訊息（amend 勾選時預填輸入框）。
+#[tauri::command]
+pub fn git_last_commit_message(root: String) -> Result<String, String> {
+    git(&root, &["log", "-1", "--format=%B"]).map(|s| s.trim().to_string())
+}
+
+/// 對 index 套 patch：單一 hunk 的暫存（reverse=false）/取消暫存（reverse=true）。
+/// patch 由前端從 unified diff 切出（檔頭 + 單一 @@ 區塊），從 stdin 餵入。
+#[tauri::command]
+pub fn git_apply_cached(root: String, patch: String, reverse: bool) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut args = vec!["-C", &root, "apply", "--cached", "--whitespace=nowarn"];
+    if reverse {
+        args.push("--reverse");
+    }
+    args.push("-");
+    let mut child = Command::new("git")
+        .args(&args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    child
+        .stdin
+        .take()
+        .expect("stdin piped")
+        .write_all(patch.as_bytes())
+        .map_err(|e| e.to_string())?; // take 出的 stdin 離開作用域即關閉
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Debug)]
@@ -560,10 +602,28 @@ mod tests {
         let entries = git_status(root.clone()).unwrap();
         assert!(entries.iter().any(|e| e.path == "f.txt" && e.status == " M"), "{entries:?}");
         git_stage(root.clone(), "f.txt".into()).unwrap();
-        git_commit(root.clone(), "staged only".into()).unwrap();
+        git_commit(root.clone(), "staged only".into(), false).unwrap();
         let entries = git_status(root.clone()).unwrap();
         assert_eq!(entries.len(), 1, "{entries:?}");
         assert!(entries[0].path == "new.txt" && entries[0].status == "??", "{entries:?}");
+
+        // amend：改訊息不新增 commit；last_commit_message 讀得到
+        assert_eq!(git_last_commit_message(root.clone()).unwrap(), "staged only");
+        git_commit(root.clone(), "staged only (amended)".into(), true).unwrap();
+        assert_eq!(git_last_commit_message(root.clone()).unwrap(), "staged only (amended)");
+        let count = git(&root, &["rev-list", "--count", "HEAD"]).unwrap();
+        assert_eq!(count.trim(), "2", "amend 不應新增 commit");
+
+        // 逐 hunk 暫存：改檔案第一行，用 unified diff 當 patch 餵 git_apply_cached
+        std::fs::write(dir.join("f.txt"), "CHANGED\nB\n").unwrap();
+        let patch = git_diff_unified(root.clone(), "f.txt".into(), false).unwrap();
+        git_apply_cached(root.clone(), patch, false).unwrap();
+        let staged = git_diff_unified(root.clone(), "f.txt".into(), true).unwrap();
+        assert!(staged.contains("+CHANGED"), "{staged}");
+        // reverse 取消暫存
+        let patch2 = git_diff_unified(root.clone(), "f.txt".into(), true).unwrap();
+        git_apply_cached(root.clone(), patch2, true).unwrap();
+        assert!(git_diff_unified(root.clone(), "f.txt".into(), true).unwrap().is_empty());
 
         std::fs::remove_dir_all(&dir).ok();
     }

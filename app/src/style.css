@@ -1,4 +1,9 @@
 :root {
+  --sidebar-w: 240px;
+  --terminal-h: 240px;
+  --debug-w: 300px;
+  --tool-w: 320px;
+  --chat-w: 340px;
   --bg: #1e1f22;
   --bg-panel: #2b2d30;
   --bg-hover: #393b40;
@@ -10,6 +15,20 @@
   font-size: 13px;
 }
 
+/* 淺色主題：settings.ts 把 data-theme 寫在 <html> 上（IntelliJ Light 取向） */
+:root[data-theme="light"] {
+  --bg: #ffffff;
+  --bg-panel: #f7f8fa;
+  --bg-hover: #e9ebee;
+  --fg: #27282e;
+  --fg-dim: #6c707e;
+  --border: #d3d5db;
+}
+/* 深色寫死、淺色會出問題的少數點狀覆蓋 */
+:root[data-theme="light"] .dialog-btn:hover { background: #dcdfe4; }
+:root[data-theme="light"] .lsp-hover-sig { color: #27282e; }
+:root[data-theme="light"] .lsp-signature b { color: #a45a00; }
+
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
 html, body, #app { height: 100%; overflow: hidden; }
@@ -17,61 +36,76 @@ body { background: var(--bg); color: var(--fg); }
 
 #app {
   display: grid;
-  grid-template-columns: 44px 240px 1fr;
-  grid-template-rows: 1fr 240px;
+  grid-template-columns: 44px var(--sidebar-w) 1fr;
+  grid-template-rows: 1fr var(--terminal-h);
   grid-template-areas:
     "activity sidebar main"
     "activity sidebar terminal";
 }
 
 body.debugging #app {
-  grid-template-columns: 44px 240px 1fr 300px;
+  grid-template-columns: 44px var(--sidebar-w) 1fr var(--debug-w);
   grid-template-areas:
     "activity sidebar main debug"
     "activity sidebar terminal debug";
 }
 
 body.chat #app {
-  grid-template-columns: 44px 240px 1fr 340px;
+  grid-template-columns: 44px var(--sidebar-w) 1fr var(--chat-w);
   grid-template-areas:
     "activity sidebar main chat"
     "activity sidebar terminal chat";
 }
 
 body.debugging.chat #app {
-  grid-template-columns: 44px 240px 1fr 300px 340px;
+  grid-template-columns: 44px var(--sidebar-w) 1fr var(--debug-w) var(--chat-w);
   grid-template-areas:
     "activity sidebar main debug chat"
     "activity sidebar terminal debug chat";
 }
 
 body[class*="tool-"] #app {
-  grid-template-columns: 44px 240px 1fr 320px;
+  grid-template-columns: 44px var(--sidebar-w) 1fr var(--tool-w);
   grid-template-areas:
     "activity sidebar main tool"
     "activity sidebar terminal tool";
 }
 
 body[class*="tool-"].debugging #app {
-  grid-template-columns: 44px 240px 1fr 300px 320px;
+  grid-template-columns: 44px var(--sidebar-w) 1fr var(--debug-w) var(--tool-w);
   grid-template-areas:
     "activity sidebar main debug tool"
     "activity sidebar terminal debug tool";
 }
 
 body[class*="tool-"].chat #app {
-  grid-template-columns: 44px 240px 1fr 320px 340px;
+  grid-template-columns: 44px var(--sidebar-w) 1fr var(--tool-w) var(--chat-w);
   grid-template-areas:
     "activity sidebar main tool chat"
     "activity sidebar terminal tool chat";
 }
 
 body[class*="tool-"].debugging.chat #app {
-  grid-template-columns: 44px 240px 1fr 300px 320px 340px;
+  grid-template-columns: 44px var(--sidebar-w) 1fr var(--debug-w) var(--tool-w) var(--chat-w);
   grid-template-areas:
     "activity sidebar main debug tool chat"
     "activity sidebar terminal debug tool chat";
 }
+
+/* ── 面板拖拉把手 ───────────────────── */
+.panel-resize {
+  position: absolute;
+  z-index: 60;
+  background: transparent;
+}
+.panel-resize:hover,
+.panel-resize.dragging { background: var(--accent); opacity: 0.55; }
+.panel-resize-left { left: -2px; top: 0; bottom: 0; width: 5px; cursor: col-resize; }
+.panel-resize-right { right: -2px; top: 0; bottom: 0; width: 5px; cursor: col-resize; }
+.panel-resize-top { top: -2px; left: 0; right: 0; height: 5px; cursor: row-resize; }
+/* 拖動期間停用 iframe/xterm 等吃事件的區域，避免 mousemove 掉拍 */
+body.panel-resizing { user-select: none; }
+body.panel-resizing #terminal, body.panel-resizing .cm-editor { pointer-events: none; }
 
 /* ── Activity Bar ───────────────────── */
 #activity-bar {
@@ -96,7 +130,11 @@ body[class*="tool-"].debugging.chat #app {
   border-radius: 4px;
 }
 .activity-btn:hover { color: var(--fg); background: var(--bg-hover); }
-.activity-btn-bottom { margin-top: auto; margin-bottom: 8px; }
+.activity-btn-bottom { margin-top: auto; }
+#activity-bar .activity-btn:last-child { margin-bottom: 8px; }
+/* Codicon 圖示（Microsoft @vscode/codicons，CC-BY-4.0）：按鈕內垂直置中 */
+.activity-btn .codicon { font-size: 18px; vertical-align: middle; }
+button .codicon { vertical-align: text-bottom; }
 body.chat #chat-toggle.activity-btn,
 body.debugging #debug-toggle.activity-btn,
 body.phpunit #phpunit-toggle.activity-btn,
@@ -153,6 +191,15 @@ body.phpunit #phpunit-toggle.activity-btn,
   font-size: 13px;
 }
 .settings-row input[type="checkbox"] { width: 16px; height: 16px; }
+.settings-row select {
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 13px;
+  outline: none;
+}
 .plugin-list { max-height: 55vh; display: flex; flex-direction: column; gap: 6px; }
 .plugin-item {
   display: flex;
@@ -219,22 +266,108 @@ body.phpunit #phpunit-toggle.activity-btn,
 .tree-item .twist { width: 10px; display: inline-block; color: var(--fg-dim); font-size: 9px; }
 .tree-item .icon { width: 16px; text-align: center; }
 .tree-children { display: block; }
-#tree-menu {
+/* 共用右鍵選單（contextmenu.ts：檔案樹、編輯器、分頁列） */
+#ctx-menu {
   position: fixed;
   z-index: 300;
   display: none;
-  min-width: 140px;
+  min-width: 160px;
   background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: 6px;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
   padding: 4px 0;
 }
-.tree-menu-item { padding: 5px 14px; cursor: pointer; }
-.tree-menu-item:hover { background: var(--accent); color: #fff; }
+.ctx-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 24px;
+  padding: 5px 14px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ctx-item:hover { background: var(--accent); color: #fff; }
+.ctx-item.disabled { color: var(--fg-dim); cursor: default; }
+.ctx-item.disabled:hover { background: none; }
+.ctx-shortcut { color: var(--fg-dim); font-size: 11px; }
+.ctx-item:hover .ctx-shortcut { color: rgba(255, 255, 255, 0.75); }
+.ctx-item.disabled:hover .ctx-shortcut { color: var(--fg-dim); }
+.ctx-sep { height: 1px; margin: 4px 8px; background: var(--border); }
+
+/* 自訂對話框（dialog.ts：取代原生 alert/confirm/prompt） */
+.dialog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 18vh;
+  background: rgba(0, 0, 0, 0.35);
+}
+.dialog-box {
+  width: 420px;
+  max-width: 90vw;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.dialog-msg { line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+.dialog-sub { color: var(--fg-dim); font-size: 11px; line-height: 1.4; margin-top: -6px; }
+.dialog-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+.dialog-input {
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 6px 10px;
+  font-size: 13px;
+  outline: none;
+}
+.dialog-input:focus { border-color: var(--accent); }
+.dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+.dialog-btn {
+  background: var(--bg-hover);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 5px 14px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.dialog-btn:hover { background: #45474d; }
+.dialog-btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.dialog-btn-primary:hover { background: #4a84f2; }
+.dialog-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 
 /* 游標停在識別字上，同檔反白所有出現處（textDocument/documentHighlight） */
 .cm-usage-highlight { background: rgba(53, 116, 240, 0.28); border-radius: 2px; }
+
+/* 參數名 inlay hint（textDocument/inlayHint） */
+.cm-inlay-hint {
+  display: inline-block;
+  background: var(--bg-hover);
+  color: var(--fg-dim);
+  border-radius: 4px;
+  padding: 0 4px;
+  margin-right: 4px;
+  font-size: 0.8em;
+  vertical-align: baseline;
+  pointer-events: none;
+}
 
 /* ── 編輯區 ─────────────────────────── */
 #main {
@@ -244,12 +377,153 @@ body.phpunit #phpunit-toggle.activity-btn,
   min-width: 0;
   min-height: 0;
 }
-#tabs {
+/* 分割編輯器：editor-area 橫向排最多兩組，各組自帶分頁列與內容區 */
+#editor-area {
+  flex: 1;
+  min-height: 0;
   display: flex;
+  position: relative; /* Markdown 預覽 overlay 錨點 */
+}
+
+/* ── Markdown 預覽（⌘⇧V，蓋在編輯器區右半）───────── */
+#md-preview {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 50%;
+  min-width: 280px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  z-index: 30;
+}
+#md-preview-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+#md-preview-header button {
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+#md-preview-header button:hover { color: var(--fg); }
+#md-preview-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 16px;
+  font-size: 13px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+#md-preview-body h1, #md-preview-body h2, #md-preview-body h3, #md-preview-body h4 {
+  margin: 14px 0 6px;
+  font-weight: 700;
+}
+#md-preview-body h1 { font-size: 18px; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+#md-preview-body h2 { font-size: 16px; }
+#md-preview-body h3 { font-size: 14px; }
+#md-preview-body p, #md-preview-body ul, #md-preview-body ol, #md-preview-body pre { margin: 8px 0; }
+#md-preview-body ul, #md-preview-body ol { padding-left: 22px; }
+#md-preview-body code {
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+  font-size: 12px;
+  background: var(--bg);
+  border-radius: 3px;
+  padding: 1px 4px;
+}
+#md-preview-body pre { background: var(--bg); border-radius: 4px; padding: 10px; overflow-x: auto; }
+#md-preview-body pre code { background: none; padding: 0; }
+#md-preview-body a { color: var(--accent); }
+#md-preview-body blockquote {
+  border-left: 3px solid var(--border);
+  margin: 8px 0;
+  padding-left: 10px;
+  color: var(--fg-dim);
+}
+#md-preview-body table { border-collapse: collapse; margin: 8px 0; }
+#md-preview-body th, #md-preview-body td { border: 1px solid var(--border); padding: 4px 10px; }
+#md-preview-body img { max-width: 100%; }
+
+/* ── 圖片預覽 overlay ─────────────────────────────── */
+.image-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  background: rgba(0, 0, 0, 0.75);
+}
+.image-viewer-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
-  overflow-x: auto;
+  font-size: 13px;
+}
+.image-viewer-meta { color: var(--fg-dim); font-size: 11px; flex: 1; }
+.image-viewer-header button {
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 14px;
+}
+.image-viewer-header button:hover { color: var(--fg); }
+.image-viewer-body {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 20px;
+}
+.image-viewer-body img {
+  max-width: 100%;
+  max-height: 100%;
+  /* 透明圖看得出邊界 */
+  background: repeating-conic-gradient(#3a3a3a 0% 25%, #2a2a2a 0% 50%) 0 0 / 16px 16px;
+}
+.editor-group {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+}
+.editor-group:first-child { border-left: none; }
+/* 分割編輯器兩組之間的寬度拖拉分隔線 */
+.group-divider {
   flex: none;
+  width: 5px;
+  margin: 0 -2px; /* 蓋在 border 上，視覺不佔位 */
+  z-index: 60;
+  cursor: col-resize;
+  background: transparent;
+}
+.group-divider:hover,
+.group-divider.dragging { background: var(--accent); opacity: 0.55; }
+.group-header {
+  display: flex;
+  align-items: stretch;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+.group-tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
 }
 .tab {
   display: flex;
@@ -265,9 +539,188 @@ body.phpunit #phpunit-toggle.activity-btn,
 .tab .close { opacity: 0.5; padding: 0 2px; }
 .tab .close:hover { opacity: 1; }
 .tab .dirty { color: var(--accent); }
-#editor { flex: 1; min-height: 0; overflow: hidden; }
-#editor .cm-editor { height: 100%; }
-#editor .cm-editor .cm-scroller { font-family: "JetBrains Mono", "SF Mono", Menlo, monospace; font-size: var(--editor-font-size, 13px); }
+.tab .pin { font-size: 12px; opacity: 0.7; }
+.group-content {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  position: relative; /* sticky-lines 定位基準 */
+  display: flex;
+  flex-direction: column;
+}
+.group-content .cm-editor { flex: 1; min-height: 0; }
+
+/* Breadcrumbs：游標所在的 類別 > 方法 */
+.breadcrumbs {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 10px;
+  font-size: 11px;
+  color: var(--fg-dim);
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.breadcrumb { cursor: pointer; }
+.breadcrumb:hover { color: var(--fg); }
+.breadcrumb-file { cursor: default; }
+.breadcrumb-file:hover { color: var(--fg-dim); }
+.breadcrumb-sep { opacity: 0.5; }
+
+/* Sticky lines：捲動時釘住目前 scope 的宣告行 */
+.sticky-lines {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.35);
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+  font-size: var(--editor-font-size, 13px);
+  line-height: 1.5;
+}
+.sticky-lines:empty { display: none; }
+.sticky-line {
+  padding: 0 8px 0 47px; /* 對齊行號 gutter 之後的程式碼起點 */
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  color: var(--fg-dim);
+}
+.sticky-line:hover { color: var(--fg); background: var(--bg-hover); }
+
+/* HTTP Client 面板 */
+#http-panel {
+  grid-area: tool;
+  display: none;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  min-height: 0;
+  overflow: hidden;
+}
+body.tool-http #http-panel { display: flex; }
+#http-header {
+  display: flex;
+  align-items: center;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--fg-dim);
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+.http-hint { font-size: 11px; color: var(--fg-dim); }
+#http-env {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--fg);
+  font-size: 11px;
+  padding: 1px 4px;
+  margin-right: 8px;
+  max-width: 120px;
+}
+#http-result { flex: 1; overflow-y: auto; padding: 8px 10px; font-size: 12px; }
+.http-req-line { font-family: "JetBrains Mono", "SF Mono", Menlo, monospace; color: var(--fg-dim); margin-bottom: 6px; word-break: break-all; }
+.http-pending { color: var(--fg-dim); }
+.http-error { color: #e06c75; white-space: pre-wrap; }
+.http-status { font-weight: 700; margin-bottom: 6px; }
+.http-status.ok { color: #98c379; }
+.http-status.redirect { color: #e5c07b; }
+.http-status.err { color: #e06c75; }
+.http-headers { margin-bottom: 8px; color: var(--fg-dim); }
+.http-headers summary { cursor: pointer; font-size: 11px; }
+.http-header-row { font-family: "JetBrains Mono", "SF Mono", Menlo, monospace; font-size: 11px; padding-left: 12px; word-break: break-all; }
+.http-body {
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 0;
+  color: var(--fg);
+}
+.cm-http-gutter { width: 18px; }
+.http-run-marker { color: #98c379; cursor: pointer; font-size: 10px; padding-left: 4px; }
+.http-run-marker:hover { filter: brightness(1.3); }
+
+/* Welcome screen 與最近專案 */
+#welcome {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: none;
+  justify-content: center;
+  align-items: center;
+  background: var(--bg);
+}
+#welcome.show { display: flex; }
+.welcome-box { width: 460px; max-width: 90vw; display: flex; flex-direction: column; gap: 8px; }
+.welcome-title { font-size: 26px; font-weight: 700; }
+.welcome-subtitle { color: var(--fg-dim); margin-bottom: 12px; }
+.welcome-open {
+  align-self: flex-start;
+  background: var(--accent);
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  padding: 8px 16px;
+  font-size: 14px;
+  cursor: pointer;
+  margin-bottom: 12px;
+}
+.welcome-open:hover { filter: brightness(1.1); }
+.welcome-recent-label { font-size: 11px; font-weight: 600; color: var(--fg-dim); text-transform: uppercase; letter-spacing: 0.5px; }
+.welcome-recents { display: flex; flex-direction: column; }
+.welcome-recent {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  overflow: hidden;
+}
+.welcome-recent:hover { background: var(--bg-hover); }
+.welcome-recent-name { font-weight: 600; white-space: nowrap; }
+.welcome-recent-path { color: var(--fg-dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.welcome-hint { margin-top: 20px; color: var(--fg-dim); font-size: 12px; }
+#recents-menu {
+  position: fixed;
+  z-index: 300;
+  min-width: 200px;
+  max-height: 50vh;
+  overflow-y: auto;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  padding: 4px 0;
+}
+#recent-projects {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--fg-dim);
+  cursor: pointer;
+  padding: 0 6px;
+}
+#recent-projects:hover { color: var(--fg); }
+
+/* Search Everywhere 分組標題 */
+.qo-section {
+  padding: 6px 12px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+.group-content .cm-editor .cm-scroller { font-family: var(--editor-font-family, "JetBrains Mono", "SF Mono", Menlo, monospace); font-size: var(--editor-font-size, 13px); }
 #status-bar {
   flex: none;
   display: flex;
@@ -286,8 +739,54 @@ body.phpunit #phpunit-toggle.activity-btn,
   border-top: 1px solid var(--border);
   padding: 4px;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
-#terminal { height: 100%; }
+#terminal-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-bottom: 3px;
+}
+.term-tab {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 4px 1px 8px;
+  font-size: 11px;
+  color: var(--fg-dim);
+  border-radius: 4px;
+  cursor: pointer;
+  user-select: none;
+}
+.term-tab:hover { background: var(--bg-hover); }
+.term-tab.active { background: var(--bg-hover); color: var(--fg); }
+.term-tab.dead { text-decoration: line-through; }
+.term-tab-close {
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+  padding: 0 3px;
+  border-radius: 3px;
+}
+.term-tab-close:hover { color: #db5c5c; }
+#terminal-add {
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+#terminal-add:hover { background: var(--bg-hover); color: var(--fg); }
+#terminal { flex: 1; min-height: 0; position: relative; }
+.term-view { display: none; height: 100%; }
+.term-view.show { display: block; }
 
 /* ── 除錯 ─────────────────────────── */
 #debug-panel {
@@ -297,6 +796,13 @@ body.phpunit #phpunit-toggle.activity-btn,
   background: var(--bg-panel);
   border-left: 1px solid var(--border);
   min-height: 0;
+  overflow: hidden; /* 捲動交給 #debug-body，resize 把手才不會跟著內容捲走 */
+}
+#debug-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow: auto;
 }
 body.debugging #debug-panel { display: flex; }
@@ -351,6 +857,58 @@ body.debugging #debug-panel { display: flex; }
 .var-name { color: #9876aa; }
 .var-type { color: var(--fg-dim); margin-left: 6px; font-size: 10px; }
 .var-value { color: #6a8759; }
+
+#debug-watches { border-bottom: 1px solid var(--border); padding-bottom: 4px; max-height: 140px; overflow: auto; }
+.debug-watch { display: flex; align-items: center; padding: 2px 4px 2px 10px; }
+.debug-watch .var-name { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.debug-watch-error { color: #db5c5c; }
+.debug-watch-remove {
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 4px;
+}
+.debug-watch-remove:hover { color: #db5c5c; }
+.debug-eval-input {
+  margin: 4px 10px;
+  width: calc(100% - 20px);
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--fg);
+  padding: 4px 6px;
+  font-size: 12px;
+  box-sizing: border-box;
+}
+#debug-eval-result { padding: 2px 0 8px; }
+.cm-breakpoint-dot.cm-breakpoint-conditional { color: #cc7832; }
+
+/* ── Git Merge Conflict 行內標記 ─────────────── */
+.cm-conflict-marker { background: rgba(204, 120, 50, 0.18); }
+.cm-conflict-ours { background: rgba(73, 156, 84, 0.12); }
+.cm-conflict-theirs { background: rgba(53, 116, 240, 0.12); }
+.cm-conflict-base { background: rgba(152, 118, 170, 0.12); }
+.cm-conflict-actions {
+  display: flex;
+  gap: 6px;
+  padding: 3px 8px;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+.cm-conflict-actions button {
+  background: var(--bg-hover);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.cm-conflict-actions button:hover { background: var(--accent); color: #fff; border-color: var(--accent); }
 
 /* ── PHPUnit ──────────────────────────── */
 #phpunit-panel {
@@ -428,6 +986,194 @@ body.tool-phpunit #phpunit-panel { display: flex; }
 .status-left { display: flex; gap: 12px; }
 #status-git { cursor: pointer; }
 #status-git:hover { color: var(--fg); }
+.status-right { display: flex; gap: 12px; align-items: center; }
+#status-cursor { cursor: pointer; }
+#status-cursor:hover { color: var(--fg); }
+#status-bell {
+  position: relative;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+#status-bell:hover { color: var(--fg); }
+#status-bell .codicon { font-size: 13px; }
+#status-bell-badge {
+  position: absolute;
+  top: -5px;
+  right: -7px;
+  font-size: 9px;
+  line-height: 1;
+  padding: 1px 3px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+}
+#status-bell-badge:empty { display: none; }
+
+/* 通知中心（鈴鐺點開，回看已消失的 toast） */
+#notif-panel {
+  display: none;
+  position: fixed;
+  right: 8px;
+  bottom: 28px;
+  z-index: 400;
+  width: 340px;
+  max-height: 50vh;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+#notif-panel.show { display: flex; }
+.notif-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+}
+.notif-head button {
+  font-size: 11px;
+  padding: 1px 8px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+.notif-head button:hover { color: var(--fg); border-color: var(--fg-dim); }
+.notif-list { overflow-y: auto; }
+.notif-row {
+  display: flex;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid transparent;
+}
+.notif-row:last-child { border-bottom: none; }
+.notif-error { border-left-color: #db5c5c; }
+.notif-info { border-left-color: var(--accent); }
+.notif-time { flex: none; color: var(--fg-dim); }
+.notif-msg { word-break: break-word; }
+.notif-empty { padding: 14px 10px; font-size: 12px; color: var(--fg-dim); text-align: center; }
+/* 快捷鍵自訂面板 */
+#keymapeditor {
+  position: fixed;
+  inset: 0;
+  z-index: 210;
+  display: none;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 8vh;
+  background: rgba(0, 0, 0, 0.35);
+}
+#keymapeditor.show { display: flex; }
+#keymapeditor .qo-box {
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 460px;
+  max-height: 75vh;
+}
+.keymap-hint { font-size: 11px; color: var(--fg-dim); }
+.keymap-list { overflow-y: auto; min-height: 0; }
+.keymap-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 4px;
+  font-size: 12px;
+}
+.keymap-label { flex: 1; }
+.keymap-row kbd {
+  min-width: 70px;
+  text-align: center;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.keymap-row kbd.overridden { border-color: var(--accent); color: var(--accent); }
+.keymap-row kbd.capturing { border-color: var(--accent); color: var(--fg-dim); font-style: italic; }
+.keymap-row button,
+.keymap-footer button {
+  font-size: 11px;
+  padding: 1px 8px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+.keymap-row button:hover,
+.keymap-footer button:hover { color: var(--fg); border-color: var(--fg-dim); }
+.keymap-footer { display: flex; justify-content: flex-end; }
+
+/* Peek Definition（⌥F12）：游標行下方的內嵌預覽 */
+.lsp-peek {
+  margin: 4px 0 4px 24px;
+  max-width: 720px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+.lsp-peek-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 3px 8px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--accent) 15%, var(--bg-panel));
+  border-bottom: 1px solid var(--border);
+}
+.lsp-peek-title { cursor: pointer; color: var(--accent); }
+.lsp-peek-title:hover { text-decoration: underline; }
+.lsp-peek-close { cursor: pointer; color: var(--fg-dim); padding: 0 2px; }
+.lsp-peek-close:hover { color: var(--fg); }
+.lsp-peek-code {
+  margin: 0;
+  padding: 6px 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  color: var(--fg);
+}
+
+/* 檔案樹拖曳搬移：目錄作為放置目標的高亮 */
+.tree-item.drop-target {
+  background: color-mix(in srgb, var(--accent) 25%, transparent);
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+}
+
+/* PHPUnit 測試 gutter：test 方法行的 ▶ */
+.cm-test-gutter { width: 14px; }
+.cm-test-run {
+  color: #499c54;
+  cursor: pointer;
+  font-size: 9px;
+  line-height: inherit;
+  padding-left: 2px;
+}
+.cm-test-run:hover { color: #5cb85c; }
+
+/* AI inline 補全 ghost text */
+.cm-ghost-text {
+  color: var(--fg-dim);
+  opacity: 0.6;
+  white-space: pre;
+}
+
 .cm-git-gutter { width: 4px; }
 .cm-git-mark { display: block; width: 3px; height: 100%; min-height: 15px; }
 .cm-git-mark.git-added { background: #499c54; }
@@ -439,6 +1185,39 @@ body.tool-phpunit #phpunit-panel { display: flex; }
   height: 3px;
   margin-top: 12px;
 }
+
+/* ── PHPUnit 覆蓋率 gutter（緊貼 git gutter）───────── */
+.cm-coverage-gutter { width: 3px; }
+.cm-coverage-mark { display: block; width: 3px; height: 100%; min-height: 15px; }
+.cm-coverage-mark.cov-hit { background: #499c54; }
+.cm-coverage-mark.cov-miss { background: #db5c5c; }
+
+/* ── Error Stripe：編輯器右緣診斷分佈條 ───────────── */
+.cm-error-stripe {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 10px;
+  height: 100%;
+  z-index: 5;
+  pointer-events: none;
+}
+.cm-error-stripe-mark {
+  position: absolute;
+  right: 1px;
+  width: 8px;
+  height: 4px;
+  border-radius: 1px;
+  transform: translateY(-2px);
+  cursor: pointer;
+  pointer-events: auto;
+  opacity: 0.85;
+}
+.cm-error-stripe-mark:hover { opacity: 1; width: 10px; right: 0; }
+.cm-error-stripe-mark.stripe-error { background: #db5c5c; }
+.cm-error-stripe-mark.stripe-warning { background: #e5c07b; }
+.cm-error-stripe-mark.stripe-info { background: #3574f0; }
+.cm-error-stripe-mark.stripe-hint { background: #888; }
 
 /* 斷點 gutter 與執行行 */
 .cm-breakpoint-gutter { width: 14px; }
@@ -549,10 +1328,46 @@ body.chat #chat-panel { display: flex; }
   color: var(--fg-dim);
   font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
   font-size: 11px;
+}
+.chat-tool-head {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  cursor: pointer;
 }
+.chat-tool-head:hover { color: var(--fg); }
+.chat-tool pre {
+  display: none;
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  background: var(--bg);
+  border-radius: 4px;
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.chat-tool.open pre { display: block; }
+
+/* 「跳到最新」：零高度容器讓按鈕浮在 log 底部之上 */
+#chat-jump-wrap { position: relative; height: 0; }
+#chat-jump {
+  display: none;
+  position: absolute;
+  bottom: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-panel);
+  color: var(--fg-dim);
+  font-size: 11px;
+  cursor: pointer;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
+}
+#chat-jump.show { display: block; }
+#chat-jump:hover { color: var(--fg); border-color: var(--accent); }
 .chat-result { color: var(--fg-dim); font-size: 11px; text-align: center; }
 .chat-error { color: #db5c5c; font-size: 12px; white-space: pre-wrap; }
 .chat-perm {
@@ -622,6 +1437,18 @@ body.chat #chat-panel { display: flex; }
   background: rgba(0, 0, 0, 0.35);
 }
 #quickopen.show { display: flex; }
+/* Command Palette（⌘⇧P）沿用同一套 overlay 樣式 */
+#cmdpalette {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: none;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 12vh;
+  background: rgba(0, 0, 0, 0.35);
+}
+#cmdpalette.show { display: flex; }
 .qo-box {
   width: 560px;
   max-width: 90vw;
@@ -666,6 +1493,69 @@ body.chat #chat-panel { display: flex; }
 }
 .qo-empty { padding: 10px 12px; color: var(--fg-dim); }
 
+/* 快捷鍵一覽 overlay（共用 qo-box） */
+#helppanel {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: none;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 10vh;
+  background: rgba(0, 0, 0, 0.35);
+}
+#helppanel.show { display: flex; }
+.help-list { max-height: 60vh; overflow-y: auto; padding-bottom: 6px; }
+.help-section {
+  padding: 10px 12px 4px;
+  color: var(--fg-dim);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.help-row { display: flex; align-items: baseline; gap: 12px; padding: 3px 12px; }
+.help-row kbd {
+  flex: 0 0 170px;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 1px 6px;
+  text-align: center;
+  white-space: nowrap;
+}
+.help-row span { font-size: 12px; color: var(--fg-dim); }
+
+/* Toast 通知（右下角堆疊） */
+#toasts {
+  position: fixed;
+  right: 16px;
+  bottom: 34px;
+  z-index: 400;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 380px;
+}
+.toast {
+  padding: 8px 12px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--fg);
+  transition: opacity 0.2s, transform 0.2s;
+  word-break: break-word;
+}
+.toast-error { border-left: 3px solid #db5c5c; }
+.toast-info { border-left: 3px solid var(--accent); }
+.toast.out { opacity: 0; transform: translateX(12px); }
+
 /* 全文搜尋 overlay 共用 qo 樣式 */
 #textsearch {
   position: fixed;
@@ -680,6 +1570,46 @@ body.chat #chat-panel { display: flex; }
 #textsearch.show { display: flex; }
 #textsearch .qo-item { justify-content: flex-start; }
 #textsearch .qo-detail { flex: none; max-width: 45%; }
+.ts-row { display: flex; align-items: stretch; border-bottom: 1px solid var(--border); }
+.ts-row input { flex: 1; border-bottom: none; }
+.ts-replace { display: none; }
+.ts-replace.show { display: flex; }
+.ts-toggle,
+.ts-action {
+  background: var(--bg);
+  color: var(--fg-dim);
+  border: none;
+  border-left: 1px solid var(--border);
+  padding: 0 12px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ts-toggle.on { color: var(--accent); font-weight: 600; }
+.ts-action:hover { color: var(--fg); }
+.ts-status { padding: 4px 12px; font-size: 11px; color: var(--fg-dim); }
+.ts-status:empty { display: none; }
+
+/* Generate（Cmd+N） */
+#generate {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: none;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 18vh;
+  background: rgba(0, 0, 0, 0.35);
+}
+#generate.show { display: flex; }
+#generate .qo-box { width: 360px; }
+.gen-title {
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-dim);
+  border-bottom: 1px solid var(--border);
+}
 
 /* Find Usages（Shift+F12） */
 #usages {
@@ -710,6 +1640,76 @@ body.chat #chat-panel { display: flex; }
   font-size: 13px;
   outline: none;
   min-width: 160px;
+}
+
+/* Move Class（F6）的置中輸入框 */
+.rename-input-center {
+  left: 50%;
+  top: 18vh;
+  transform: translateX(-50%);
+  min-width: 420px;
+  padding: 8px 12px;
+}
+
+/* Change Signature（⌘F6）對話框 */
+#chsig {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 16vh;
+  background: rgba(0, 0, 0, 0.35);
+}
+.chsig-box {
+  width: 520px;
+  max-width: 90vw;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.chsig-list { display: flex; flex-direction: column; gap: 6px; max-height: 45vh; overflow-y: auto; }
+.chsig-row { display: flex; gap: 4px; }
+.chsig-row input {
+  flex: 1;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 5px 8px;
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+  font-size: 12px;
+  outline: none;
+}
+.chsig-row input:focus { border-color: var(--accent); }
+.chsig-row button,
+.chsig-footer button {
+  background: var(--bg);
+  color: var(--fg-dim);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.chsig-row button:hover,
+.chsig-footer button:hover { color: var(--fg); }
+.chsig-footer { display: flex; gap: 6px; justify-content: flex-end; }
+.chsig-footer button:first-child { margin-right: auto; }
+.chsig-ok { background: var(--accent) !important; color: #fff !important; border-color: var(--accent) !important; }
+
+/* Cmd+hover 可跳轉識別字：底線 + pointer（PhpStorm Ctrl+hover 行為） */
+.cm-goto-link {
+  color: var(--accent, #61afef);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 
 /* Alt+Enter 快速修正選單（💡） */
@@ -777,7 +1777,56 @@ body.tool-git #git-panel { display: flex; }
   border-bottom: 1px solid var(--border);
   font-size: 12px;
 }
-#git-branch { font-weight: 600; }
+#git-branch { font-weight: 600; cursor: pointer; }
+#git-branch:hover { color: var(--accent); }
+#git-sync { color: var(--fg-dim); font-size: 11px; margin-left: 6px; }
+#git-branch-menu,
+#git-stash-menu {
+  position: fixed;
+  z-index: 300;
+  display: none;
+  min-width: 160px;
+  max-height: 50vh;
+  overflow-y: auto;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  padding: 4px 0;
+}
+#git-branch-menu.show,
+#git-stash-menu.show { display: block; }
+#git-stash-menu { min-width: 260px; }
+.git-stash-row { display: flex; align-items: center; gap: 4px; }
+.git-stash-row .git-menu-item { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.git-stash-date { color: var(--fg-dim); font-size: 10px; margin-left: 6px; }
+.git-stash-btn {
+  flex: none;
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 2px 5px;
+  border-radius: 3px;
+}
+.git-stash-btn:hover { background: var(--bg-hover); color: var(--fg); }
+.git-menu-item { padding: 5px 12px; cursor: pointer; font-size: 12px; white-space: nowrap; }
+.git-menu-item:hover { background: var(--accent); color: #fff; }
+.git-menu-item.current { color: var(--fg-dim); cursor: default; }
+.git-menu-item.current:hover { background: none; color: var(--fg-dim); }
+.git-menu-new { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 8px; }
+.git-log-row { cursor: pointer; }
+.git-log-row:hover { background: var(--accent); color: #fff; }
+.git-back-btn {
+  background: none;
+  border: none;
+  color: var(--fg);
+  cursor: pointer;
+  font-size: 14px;
+  padding: 0 6px 0 0;
+}
+.git-back-btn:hover { color: var(--accent); }
 #git-toolbar .git-spacer { flex: 1; }
 #git-toolbar button {
   background: var(--bg-hover);
@@ -828,6 +1877,8 @@ body.tool-git #git-panel { display: flex; }
 .git-st-a { color: #499c54; }
 .git-st-d { color: #db5c5c; }
 .git-st-u { color: #9876aa; }
+.git-st-c { color: #cc7832; }
+.git-row-conflict:hover { background: rgba(204, 120, 50, 0.15); }
 .git-path { overflow: hidden; text-overflow: ellipsis; }
 .git-empty { padding: 8px 10px; color: var(--fg-dim); font-size: 12px; }
 #git-commit-area {
@@ -860,6 +1911,27 @@ body.tool-git #git-panel { display: flex; }
 }
 #git-commit-area button:disabled { opacity: 0.5; }
 .git-result { color: var(--fg-dim); font-size: 12px; min-height: 14px; }
+#git-amend-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--fg-dim);
+  cursor: pointer;
+  user-select: none;
+}
+/* 逐 hunk 暫存：@@ 行右側按鈕，hover 才明顯 */
+.git-hunk-btn {
+  margin-left: 12px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--bg-hover);
+  color: var(--fg-dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+.git-hunk-btn:hover { color: #fff; background: var(--accent); border-color: var(--accent); }
 
 /* Diff 檢視 overlay */
 #diffview {
@@ -988,7 +2060,8 @@ body.tool-db #db-panel { display: flex; }
   gap: 6px;
 }
 .db-field-row { display: flex; gap: 6px; align-items: center; }
-.db-field-row input {
+.db-field-row input,
+.db-field-row select {
   flex: 1;
   min-width: 0;
   background: var(--bg);
@@ -999,6 +2072,25 @@ body.tool-db #db-panel { display: flex; }
   font-size: 12px;
 }
 #db-port { flex: 0 0 60px; }
+.db-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--fg);
+  cursor: pointer;
+}
+#db-ssh-identity-browse,
+#db-path-browse {
+  flex: 0 0 auto;
+  background: var(--bg-hover);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--fg);
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
 #db-connect, #db-run {
   background: #3574f0;
   border: none;
@@ -1019,8 +2111,10 @@ body.tool-db #db-panel { display: flex; }
   gap: 6px;
   padding: 8px 10px;
 }
-#db-select {
-  flex: 0 0 auto;
+#db-select-wrap { position: relative; flex: 0 0 auto; }
+#db-select-input {
+  width: 100%;
+  box-sizing: border-box;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 3px;
@@ -1028,6 +2122,24 @@ body.tool-db #db-panel { display: flex; }
   padding: 4px 6px;
   font-size: 12px;
 }
+#db-select-list {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  z-index: 20;
+  margin-top: 2px;
+  max-height: 220px;
+  overflow: auto;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+.db-select-item { padding: 4px 8px; cursor: pointer; font-size: 12px; white-space: nowrap; }
+.db-select-item:hover { background: var(--bg-hover); }
+.db-select-item.current { color: #3574f0; font-weight: 600; }
+.db-select-empty { padding: 4px 8px; font-size: 12px; color: var(--fg-dim); }
 #db-tables {
   flex: 0 1 30%;
   min-height: 60px;
@@ -1069,6 +2181,86 @@ body.tool-db #db-panel { display: flex; }
 }
 .db-error { color: #db5c5c; padding: 6px 2px; white-space: pre-wrap; }
 .db-note { color: var(--fg-dim); padding: 4px 2px; }
+
+/* ── Composer 面板（清單樣式借用 todo-*）───────────────── */
+#composer-panel {
+  grid-area: tool;
+  display: none;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  min-height: 0;
+  overflow: hidden;
+}
+body.tool-composer #composer-panel { display: flex; }
+#composer-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--fg-dim);
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+#composer-header button {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 2px 6px;
+}
+#composer-header button:hover { color: var(--fg); border-color: var(--accent); }
+#composer-summary { padding: 4px 10px; font-size: 12px; color: var(--fg-dim); flex: 0 0 auto; }
+#composer-list { flex: 1; overflow: auto; font-size: 12px; padding-bottom: 6px; }
+
+/* ── Problems 面板（PHPStan，清單樣式借用 todo-*）───────────────── */
+#problems-panel {
+  grid-area: tool;
+  display: none;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+  min-height: 0;
+  overflow: hidden;
+}
+body.tool-problems #problems-panel { display: flex; }
+#problems-header {
+  display: flex;
+  align-items: center;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--fg-dim);
+  border-bottom: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+#problems-run {
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 2px 8px;
+}
+#problems-run:hover { color: var(--fg); border-color: var(--accent); }
+#problems-run:disabled { opacity: 0.5; cursor: default; }
+#problems-summary { padding: 4px 10px; font-size: 12px; color: var(--fg-dim); flex: 0 0 auto; }
+.problems-install { padding: 10px; }
+.problems-install button {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--fg);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 6px 8px;
+}
+.problems-install button:hover { border-color: var(--accent); }
+#problems-list { flex: 1; overflow: auto; font-size: 12px; padding-bottom: 6px; }
 
 /* ── TODO 面板 ───────────────── */
 #todo-panel {
@@ -1286,19 +2478,7 @@ body.tool-bookmarks #bookmarks-panel { display: flex; }
   cursor: pointer;
 }
 
-/* ── Run Configurations 工具列 ───────────────── */
-#tabs-row {
-  display: flex;
-  align-items: stretch;
-  background: var(--bg-panel);
-  border-bottom: 1px solid var(--border);
-  flex: none;
-}
-#tabs-row #tabs {
-  flex: 1;
-  min-width: 0;
-  border-bottom: none;
-}
+/* ── Run Configurations 工具列（停在第一組分頁列右側）───────────── */
 #run-bar {
   display: flex;
   align-items: center;
@@ -1327,3 +2507,219 @@ body.tool-bookmarks #bookmarks-panel { display: flex; }
 #run-bar button:hover { color: var(--fg); }
 #run-exec { color: #499c54 !important; }
 #run-exec:hover { color: #5fbf6c !important; }
+
+/* ── P7：Zen mode / 色碼色塊 / 狀態列縮排行尾 / DB 分頁匯出 / Git log 過濾 ── */
+/* Zen mode：只留編輯器（+ 分頁列）；!important 蓋過 tool- 系列與 chat/debugging 組合版面 */
+body.zen #app {
+  grid-template-columns: 0 0 1fr !important;
+  grid-template-rows: 1fr 0 !important;
+  grid-template-areas:
+    "activity sidebar main"
+    "activity sidebar terminal" !important;
+}
+body.zen #activity-bar,
+body.zen #sidebar,
+body.zen #terminal-panel,
+body.zen #status-bar,
+body.zen #debug-panel,
+body.zen #chat-panel,
+body.zen aside[id$="-panel"] { display: none !important; }
+
+/* CSS 色碼色塊 */
+.cm-color-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--fg-dim);
+  border-radius: 2px;
+  margin-right: 3px;
+  vertical-align: middle;
+}
+
+/* 狀態列 縮排 / 行尾 */
+#status-indent, #status-eol { cursor: pointer; }
+#status-indent:hover, #status-eol:hover { color: var(--fg); }
+
+/* DB 結果列：分頁與匯出 */
+.db-result-bar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: 6px;
+}
+.db-result-bar button {
+  background: var(--bg-hover);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.db-result-bar button:disabled { opacity: 0.4; cursor: default; }
+
+/* Git commit 歷史過濾框 */
+.git-log-filter {
+  margin-left: 10px;
+  flex: 0 0 auto;
+  width: 220px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+/* New PHP Class 對話框的 select 沿用輸入框外觀 */
+select.dialog-input { appearance: none; }
+
+/* ── P8：外掛系統強化 ─────────────────── */
+.plugin-header { display: flex; align-items: center; gap: 6px; }
+.plugin-tabs { display: flex; gap: 4px; }
+.plugin-tab {
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  padding: 4px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.plugin-tab:hover { color: var(--fg); background: var(--bg-hover); }
+.plugin-tab.active { color: var(--fg); background: var(--bg-hover); font-weight: 600; }
+.plugin-src-badge {
+  margin-left: 8px;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: var(--bg-hover);
+  color: var(--fg-dim);
+  font-weight: 400;
+}
+.plugin-errors { color: #e06c75; font-size: 11px; }
+.plugin-errors:empty { display: none; }
+.plugin-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.plugin-source-row { display: flex; align-items: center; gap: 6px; }
+.plugin-source-row input {
+  background: var(--bg-panel);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 12px;
+  width: 90px;
+}
+.plugin-source-row input.plugin-source-url-input { flex: 1; width: auto; }
+.plugin-source-name { font-size: 12px; flex: none; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-source-url { flex: 1; color: var(--fg-dim); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-source-empty { color: var(--fg-dim); font-size: 11px; padding: 2px; }
+
+/* ── P8：AI 聊天面板強化 ─────────────── */
+#chat-history {
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+#chat-history:hover { color: var(--fg); background: var(--bg-hover); }
+
+/* 脈絡附件列 */
+#chat-context {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 4px 8px 0;
+}
+#chat-context > button {
+  background: none;
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 11px;
+  cursor: pointer;
+}
+#chat-context > button:hover { color: var(--fg); background: var(--bg-hover); }
+#chat-chips { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+.chat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-hover);
+  border-radius: 10px;
+  padding: 1px 8px;
+  font-size: 11px;
+  color: var(--fg);
+}
+.chat-chip-x { cursor: pointer; color: var(--fg-dim); }
+.chat-chip-x:hover { color: #e06c75; }
+.chat-attach-note { margin-top: 4px; font-size: 11px; opacity: 0.8; }
+
+/* 等待指示：閃爍省略號 */
+.chat-typing { color: var(--fg-dim); font-size: 12px; padding: 2px 6px; }
+.chat-typing::after {
+  content: "…";
+  animation: chat-typing-blink 1.2s infinite;
+}
+@keyframes chat-typing-blink {
+  0%, 100% { opacity: 0.2; }
+  50% { opacity: 1; }
+}
+
+/* thinking 串流：完成後收合成 3 行 */
+.chat-thinking {
+  color: var(--fg-dim);
+  font-size: 11px;
+  font-style: italic;
+  white-space: pre-wrap;
+  padding: 2px 6px;
+  border-left: 2px solid var(--border);
+}
+.chat-thinking.done {
+  max-height: 3.6em;
+  overflow: hidden;
+  opacity: 0.6;
+  cursor: pointer;
+}
+.chat-thinking.done:hover { max-height: none; opacity: 1; }
+
+/* 回覆工具列 */
+.chat-msg { position: relative; }
+.chat-msg-copy {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  opacity: 0;
+}
+.chat-msg:hover .chat-msg-copy { opacity: 1; }
+.chat-msg-copy:hover { color: var(--fg); background: var(--bg); }
+.chat-code-bar { display: flex; gap: 6px; justify-content: flex-end; margin: 4px 0 2px; }
+.chat-code-bar button {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+  border-radius: 4px;
+  padding: 1px 8px;
+  font-size: 11px;
+  cursor: pointer;
+}
+.chat-code-bar button:hover { color: var(--fg); background: var(--bg-hover); }

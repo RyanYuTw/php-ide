@@ -1,4 +1,5 @@
 // Local History 面板：列出目前檔案的存檔快照，檢視 diff 並可還原。
+import { alertDialog, confirmDialog } from "./dialog";
 import { invoke } from "@tauri-apps/api/core";
 
 import type { Editor } from "./editor";
@@ -110,7 +111,7 @@ export class HistoryPanel {
 
   private async restore(path: string, ts: number): Promise<void> {
     const when = new Date(ts).toLocaleString("zh-TW", { hour12: false });
-    if (!confirm(`還原成 ${when} 的快照？目前內容會先自動留快照。`)) return;
+    if (!(await confirmDialog(`還原成 ${when} 的快照？目前內容會先自動留快照。`, { ok: "還原" }))) return;
     try {
       // 先快照目前內容，讓還原本身也可被還原
       const current = await invoke<string>("read_file", { path });
@@ -118,7 +119,7 @@ export class HistoryPanel {
       const old = await invoke<string>("history_read", { path, ts });
       await this.editor.replaceContent(path, old);
     } catch (e) {
-      alert(`還原失敗：${e}`);
+      void alertDialog(`還原失敗：${e}`);
       return;
     }
     void this.refresh();

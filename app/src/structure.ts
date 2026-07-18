@@ -2,6 +2,7 @@
 // 走 LSP textDocument/documentSymbol，點擊跳到宣告名稱處。
 import type { Editor } from "./editor";
 import { LspClient, pathToUri } from "./lsp/client";
+import { matches } from "./keybindings";
 import { toggleToolPanel } from "./toolpanel";
 
 interface DocSymbol {
@@ -34,7 +35,7 @@ export class StructurePanel {
       if (toggleToolPanel("structure")) void this.refresh();
     });
     window.addEventListener("keydown", (e) => {
-      if (e.key === "F12" && (e.metaKey || e.ctrlKey) && !e.shiftKey) {
+      if (matches("structure", e)) {
         e.preventDefault();
         if (toggleToolPanel("structure")) void this.refresh();
       }

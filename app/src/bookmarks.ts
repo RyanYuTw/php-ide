@@ -1,5 +1,6 @@
 // 書籤：path → { 1-based 行號 → 行內容摘要 }，localStorage 依專案 root 持久化。
 // F3 切換由 editor.ts 的 keymap 呼叫 toggle；面板列出全部並可跳轉/刪除。
+import { confirmDialog } from "./dialog";
 import type { Editor } from "./editor";
 import { toggleToolPanel } from "./toolpanel";
 
@@ -89,8 +90,10 @@ export class BookmarksPanel {
       toggleToolPanel("bookmarks");
       this.render();
     });
-    document.getElementById("bookmarks-clear")!.addEventListener("click", () => {
-      if (bookmarks.all().length && confirm("清除全部書籤？")) bookmarks.clear();
+    document.getElementById("bookmarks-clear")!.addEventListener("click", async () => {
+      if (bookmarks.all().length && (await confirmDialog("清除全部書籤？", { ok: "清除" }))) {
+        bookmarks.clear();
+      }
     });
     bookmarks.onChange(() => {
       if (document.body.classList.contains("tool-bookmarks")) this.render();

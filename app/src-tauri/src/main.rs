@@ -12,6 +12,7 @@ mod phpstan;
 mod phpunit;
 mod plugins;
 mod pty;
+mod sftp;
 mod sidecar;
 mod ssh_tunnel;
 
@@ -317,6 +318,17 @@ fn read_file(path: String) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// 二進位檔（圖片預覽用）以 base64 回傳；20MB 上限防前端 data URI 爆記憶體。
+#[tauri::command]
+fn read_file_base64(path: String) -> Result<String, String> {
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    if bytes.len() > 20 * 1024 * 1024 {
+        return Err(format!("檔案超過 20MB（{} bytes），不預覽", bytes.len()));
+    }
+    use base64::Engine;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
 #[tauri::command]
 fn write_file(path: String, content: String) -> Result<(), String> {
     std::fs::write(&path, content).map_err(|e| e.to_string())
@@ -328,6 +340,29 @@ fn create_file(path: String) -> Result<(), String> {
         return Err("已存在同名檔案".into());
     }
     std::fs::write(&path, "").map_err(|e| e.to_string())
+}
+
+/// Scratch 檔案：建在 app data 目錄的 scratches/，與專案無關的暫存草稿。
+#[tauri::command]
+fn scratch_create(app: tauri::AppHandle, ext: String) -> Result<String, String> {
+    // 副檔名白名單字元，防路徑跳脫
+    if ext.is_empty() || !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("不合法的副檔名".into());
+    }
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("scratches");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    for n in 1..10000 {
+        let p = dir.join(format!("scratch_{n}.{ext}"));
+        if !p.exists() {
+            std::fs::write(&p, "").map_err(|e| e.to_string())?;
+            return Ok(p.to_string_lossy().into_owned());
+        }
+    }
+    Err("scratch 檔案過多，請清理 app data 的 scratches/ 目錄".into())
 }
 
 #[tauri::command]
@@ -572,9 +607,11 @@ fn main() {
             http::http_request,
             todo_scan,
             read_file,
+            read_file_base64,
             write_file,
             create_file,
             create_dir,
+            scratch_create,
             ensure_dir,
             rename_path,
             delete_path,
@@ -619,15 +656,26 @@ fn main() {
             git::git_stage,
             git::git_unstage,
             git::git_commit,
+            git::git_last_commit_message,
+            git::git_apply_cached,
             plugins::plugin_catalog,
             plugins::plugin_installed,
             plugins::plugin_install,
+            plugins::plugin_install_local,
             plugins::plugin_set_enabled,
             plugins::plugin_remove,
+            plugins::plugin_code,
+            plugins::plugin_sources,
+            plugins::plugin_source_add,
+            plugins::plugin_source_remove,
+            sftp::sftp_test,
+            sftp::sftp_upload,
+            sftp::sftp_download,
             sidecar::claude_start,
             sidecar::claude_send,
             phpunit::phpunit_run,
             phpunit::phpunit_stop,
+            phpunit::phpunit_read_coverage,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 啟動失敗");

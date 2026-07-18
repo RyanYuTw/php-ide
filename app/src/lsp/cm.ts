@@ -6,7 +6,7 @@ import {
   type CompletionResult,
   type CompletionSource,
 } from "@codemirror/autocomplete";
-import { type Extension, StateEffect, StateField, type Text } from "@codemirror/state";
+import { type Extension, Facet, StateEffect, StateField, type Text } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -15,9 +15,15 @@ import {
   keymap,
   showTooltip,
   type Tooltip,
+  ViewPlugin,
+  type ViewUpdate,
+  WidgetType,
 } from "@codemirror/view";
 
+import { invoke } from "@tauri-apps/api/core";
+
 import { LspClient, pathToUri, uriToPath } from "./client";
+import { cmKey } from "../keybindings";
 import { getSettings } from "../settings";
 
 export interface OpenTarget {
@@ -42,6 +48,48 @@ export type WorkspaceChanges = Record<string, LspTextEdit[]>;
 export interface CodeAction {
   title: string;
   edit?: { changes?: WorkspaceChanges };
+}
+
+/** 編輯器右鍵選單可呼叫的 LSP 指令；lspExtensions 建好後以 Facet 曝露，
+ *  外部用 view.state.facet(lspCommands)[0] 取用（非 PHP 分頁沒有）。 */
+export interface LspEditorCommands {
+  gotoDefinition(view: EditorView, offset: number): Promise<boolean>;
+  peekDefinition(view: EditorView): Promise<void>;
+  rename(view: EditorView): Promise<void>;
+  findUsages(view: EditorView): Promise<void>;
+  formatDocument(view: EditorView): Promise<void>;
+  quickFix(view: EditorView): Promise<void>;
+  extractVariable(view: EditorView): void;
+  extractMethod(view: EditorView): Promise<void>;
+  inlineVariable(view: EditorView): Promise<void>;
+}
+
+export const lspCommands = Facet.define<LspEditorCommands>();
+
+// ── Inlay hints（參數名提示）─────────────────────────
+/** 設定變更時由 editor.ts dispatch，讓 inlay plugin 立即重抓（開關即時生效）。 */
+export const inlayRefresh = StateEffect.define<null>();
+
+const setInlayHints = StateEffect.define<DecorationSet>();
+
+class InlayHintWidget extends WidgetType {
+  constructor(private label: string) {
+    super();
+  }
+  override eq(other: InlayHintWidget): boolean {
+    return other.label === this.label;
+  }
+  toDOM(): HTMLElement {
+    const span = document.createElement("span");
+    span.className = "cm-inlay-hint";
+    span.textContent = this.label;
+    return span;
+  }
+}
+
+interface InlayHintItem {
+  position: { line: number; character: number };
+  label: string | { value: string }[];
 }
 
 // LSP CompletionItemKind → CodeMirror completion type
@@ -94,6 +142,42 @@ const usageHighlightField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+// ── Cmd+hover 連結提示（按住 Cmd/Ctrl 移到識別字上 → 底線 + pointer） ──
+const setGotoLink = StateEffect.define<{ from: number; to: number } | null>();
+const gotoLinkMark = Decoration.mark({ class: "cm-goto-link" });
+const gotoLinkField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    deco = deco.map(tr.changes);
+    for (const e of tr.effects) {
+      if (e.is(setGotoLink)) {
+        deco = e.value
+          ? Decoration.set([gotoLinkMark.range(e.value.from, e.value.to)])
+          : Decoration.none;
+      }
+    }
+    return deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+/** 位置所在識別字的範圍（含 $），不在字上回 null。 */
+function wordRangeAt(doc: Text, pos: number): { from: number; to: number } | null {
+  const line = doc.lineAt(pos);
+  const text = line.text;
+  let rel = pos - line.from;
+  const isWord = (c: string | undefined) => !!c && /[\w$]/.test(c);
+  if (!isWord(text[rel])) {
+    if (!isWord(text[rel - 1])) return null;
+    rel--;
+  }
+  let start = rel;
+  let end = rel + 1;
+  while (start > 0 && isWord(text[start - 1])) start--;
+  while (end < text.length && isWord(text[end])) end++;
+  return { from: line.from + start, to: line.from + end };
+}
+
 export function lspExtensions(
   lsp: LspClient,
   path: string,
@@ -101,6 +185,7 @@ export function lspExtensions(
   applyWorkspaceEdit: (changes: WorkspaceChanges) => Promise<void>,
   showUsages?: (word: string, locations: any[]) => void,
   extraCompletions: CompletionSource[] = [],
+  resolveString?: (view: EditorView, offset: number) => Promise<OpenTarget | null>,
 ): Extension {
   const uri = pathToUri(path);
 
@@ -176,6 +261,12 @@ export function lspExtensions(
   });
 
   const gotoDefinition = async (view: EditorView, offset: number): Promise<boolean> => {
+    // Laravel view()/route() 等字串跳轉優先於 LSP 符號定義
+    const custom = resolveString ? await resolveString(view, offset) : null;
+    if (custom) {
+      openLocation(custom);
+      return true;
+    }
     const locs = await lsp.request<any[] | null>("textDocument/definition", {
       textDocument: { uri },
       position: lspPos(view.state.doc, offset),
@@ -189,6 +280,113 @@ export function lspExtensions(
     });
     return true;
   };
+
+  // ── Peek Definition（⌥F12）：游標行下方內嵌預覽定義，不切分頁 ──
+  interface PeekData {
+    pos: number; // 目前行行尾（block widget 錨點）
+    target: OpenTarget;
+    lines: string[];
+    startLine: number; // 0-based
+  }
+  const setPeek = StateEffect.define<PeekData | null>();
+
+  class PeekWidget extends WidgetType {
+    constructor(readonly data: PeekData) {
+      super();
+    }
+    override eq(other: PeekWidget): boolean {
+      return other.data === this.data;
+    }
+    toDOM(view: EditorView): HTMLElement {
+      const { target, lines, startLine } = this.data;
+      const wrap = document.createElement("div");
+      wrap.className = "lsp-peek";
+      const header = document.createElement("div");
+      header.className = "lsp-peek-header";
+      const title = document.createElement("span");
+      title.className = "lsp-peek-title";
+      title.textContent = `${target.path.split("/").pop()}:${target.line + 1}`;
+      title.title = "點擊開啟檔案";
+      title.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        openLocation(target);
+        view.dispatch({ effects: setPeek.of(null) });
+      });
+      const close = document.createElement("span");
+      close.className = "lsp-peek-close";
+      close.textContent = "✕";
+      close.title = "關閉（Esc）";
+      close.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        view.dispatch({ effects: setPeek.of(null) });
+      });
+      header.append(title, close);
+      const code = document.createElement("pre");
+      code.className = "lsp-peek-code";
+      code.textContent = lines
+        .map((l, i) => `${String(startLine + i + 1).padStart(4)}  ${l}`)
+        .join("\n");
+      wrap.append(header, code);
+      return wrap;
+    }
+  }
+
+  const peekField = StateField.define<PeekData | null>({
+    create: () => null,
+    update(value, tr) {
+      for (const e of tr.effects) if (e.is(setPeek)) return e.value;
+      if (tr.docChanged) return null; // 開始編輯就收掉
+      return value;
+    },
+    provide: (f) =>
+      EditorView.decorations.from(f, (v): DecorationSet =>
+        v
+          ? Decoration.set([
+              Decoration.widget({ widget: new PeekWidget(v), block: true, side: 1 }).range(v.pos),
+            ])
+          : Decoration.none,
+      ),
+  });
+
+  const peekDefinition = async (view: EditorView): Promise<void> => {
+    const offset = view.state.selection.main.head;
+    const locs = await lsp.request<any[] | null>("textDocument/definition", {
+      textDocument: { uri },
+      position: lspPos(view.state.doc, offset),
+    });
+    const loc = locs?.[0];
+    if (!loc) return;
+    const targetPath = uriToPath(loc.uri);
+    const startLine: number = loc.range.start.line;
+    let text: string;
+    if (targetPath === path) {
+      text = view.state.doc.toString();
+    } else {
+      try {
+        text = await invoke<string>("read_file", { path: targetPath });
+      } catch {
+        return;
+      }
+    }
+    const lines = text.split("\n").slice(startLine, startLine + 12);
+    view.dispatch({
+      effects: setPeek.of({
+        pos: view.state.doc.lineAt(offset).to,
+        target: { path: targetPath, line: startLine, character: loc.range.start.character },
+        lines,
+        startLine,
+      }),
+    });
+  };
+
+  const closePeek = (view: EditorView): boolean => {
+    if (!view.state.field(peekField)) return false;
+    view.dispatch({ effects: setPeek.of(null) });
+    return true;
+  };
+
+  /** Cmd+hover 目前有底線的識別字範圍（避免重複 dispatch）。 */
+  let lastLink: { from: number; to: number } | null = null;
 
   const rename = async (view: EditorView): Promise<void> => {
     const head = view.state.selection.main.head;
@@ -240,6 +438,17 @@ export function lspExtensions(
   };
 
   const formatDocument = async (view: EditorView): Promise<void> => {
+    // 先試 PHP-CS-Fixer（PSR-12 或專案 .php-cs-fixer.php）；沒裝才退回內建縮排格式化
+    try {
+      const doc = view.state.doc.toString();
+      const out = await invoke<string>("csfixer_format", { path, content: doc });
+      if (out !== doc) {
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: out } });
+      }
+      return;
+    } catch {
+      /* 找不到 php-cs-fixer */
+    }
     const s = getSettings();
     const edits = await lsp.request<LspTextEdit[] | null>("textDocument/formatting", {
       textDocument: { uri },
@@ -361,6 +570,75 @@ export function lspExtensions(
     return true;
   };
 
+  /** Inline Variable：走 codeAction 通道，游標放在變數上直接套用。 */
+  const inlineVariable = async (view: EditorView): Promise<void> => {
+    const head = view.state.selection.main.head;
+    const actions = await lsp.request<CodeAction[] | null>("textDocument/codeAction", {
+      textDocument: { uri },
+      range: { start: lspPos(view.state.doc, head), end: lspPos(view.state.doc, head) },
+      context: { diagnostics: [] },
+    });
+    const action = actions?.find((a) => a.title.startsWith("Inline Variable"));
+    if (action?.edit?.changes) await applyWorkspaceEdit(action.edit.changes);
+  };
+
+  // Inlay hints：開檔與編輯後（didChange 是同步送出）debounce 重抓整份文件的參數名提示
+  const inlayField = StateField.define<DecorationSet>({
+    create: () => Decoration.none,
+    update(deco, tr) {
+      deco = deco.map(tr.changes);
+      for (const e of tr.effects) if (e.is(setInlayHints)) deco = e.value;
+      return deco;
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
+
+  let inlaySeq = 0;
+  const fetchInlayHints = async (view: EditorView): Promise<void> => {
+    const seq = ++inlaySeq;
+    if (!getSettings().inlayHints) {
+      view.dispatch({ effects: setInlayHints.of(Decoration.none) });
+      return;
+    }
+    const doc = view.state.doc;
+    const hints = await lsp
+      .request<InlayHintItem[] | null>("textDocument/inlayHint", {
+        textDocument: { uri },
+        range: {
+          start: { line: 0, character: 0 },
+          end: { line: doc.lines - 1, character: doc.line(doc.lines).length },
+        },
+      })
+      .catch(() => null);
+    // 過期回應（打字期間又觸發新請求，或文件已再變動）直接丟棄
+    if (seq !== inlaySeq || view.state.doc !== doc) return;
+    const decos = (hints ?? []).map((h) => {
+      const label = typeof h.label === "string" ? h.label : h.label.map((p) => p.value).join("");
+      return Decoration.widget({ widget: new InlayHintWidget(label), side: 0 })
+        .range(cmOffset(doc, h.position));
+    });
+    view.dispatch({ effects: setInlayHints.of(Decoration.set(decos, true)) });
+  };
+
+  const inlayPlugin = ViewPlugin.define((view) => {
+    let timer = window.setTimeout(() => void fetchInlayHints(view), 600); // 等 LSP didOpen 完成
+    const schedule = (v: EditorView, delay: number) => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void fetchInlayHints(v), delay);
+    };
+    return {
+      update(u: ViewUpdate) {
+        if (u.docChanged) schedule(u.view, 400);
+        else if (u.transactions.some((tr) => tr.effects.some((e) => e.is(inlayRefresh)))) {
+          schedule(u.view, 0);
+        }
+      },
+      destroy() {
+        window.clearTimeout(timer);
+      },
+    };
+  });
+
   /** Extract Method：走既有 codeAction 通道，挑出 Extract Method 那筆直接套用。 */
   const extractMethod = async (view: EditorView): Promise<void> => {
     const sel = view.state.selection.main;
@@ -379,17 +657,36 @@ export function lspExtensions(
     hover,
     usageHighlightField,
     sigHelpField,
+    inlayField,
+    inlayPlugin,
+    peekField,
+    lspCommands.of({
+      gotoDefinition,
+      peekDefinition,
+      rename,
+      findUsages,
+      formatDocument,
+      quickFix,
+      extractVariable,
+      extractMethod,
+      inlineVariable,
+    }),
     keymap.of([
       { key: "Escape", run: closeSigHelp },
-      { key: "F12", run: (view) => (void gotoDefinition(view, view.state.selection.main.head), true) },
+      { key: "Escape", run: closePeek },
+      { key: cmKey("lsp.goto"), run: (view) => (void gotoDefinition(view, view.state.selection.main.head), true) },
+      { key: cmKey("lsp.peek"), run: (view) => (void peekDefinition(view), true) },
+      // Mod-b 是跳到定義的固定第二鍵（JetBrains 慣例），不參與自訂
       { key: "Mod-b", run: (view) => (void gotoDefinition(view, view.state.selection.main.head), true) },
-      { key: "F2", run: (view) => (void rename(view), true) },
-      { key: "Shift-F12", run: (view) => (void findUsages(view), true) },
-      { key: "Mod-Alt-l", run: (view) => (void formatDocument(view), true) },
-      { key: "Alt-Enter", run: (view) => (void quickFix(view), true) },
-      { key: "Mod-Alt-v", run: (view) => (extractVariable(view), true) },
-      { key: "Mod-Alt-m", run: (view) => (void extractMethod(view), true) },
+      { key: cmKey("lsp.rename"), run: (view) => (void rename(view), true) },
+      { key: cmKey("lsp.usages"), run: (view) => (void findUsages(view), true) },
+      { key: cmKey("lsp.format"), run: (view) => (void formatDocument(view), true) },
+      { key: cmKey("lsp.quickfix"), run: (view) => (void quickFix(view), true) },
+      { key: cmKey("lsp.extractVar"), run: (view) => (extractVariable(view), true) },
+      { key: cmKey("lsp.extractMethod"), run: (view) => (void extractMethod(view), true) },
+      { key: cmKey("lsp.inlineVar"), run: (view) => (void inlineVariable(view), true) },
     ]),
+    gotoLinkField,
     EditorView.domEventHandlers({
       mousedown(event, view) {
         if (!(event.metaKey || event.ctrlKey)) return false;
@@ -397,6 +694,33 @@ export function lspExtensions(
         if (offset == null) return false;
         void gotoDefinition(view, offset);
         return true;
+      },
+      // 按住 Cmd/Ctrl 掃過識別字 → 底線提示可跳轉；放開或移開就清掉
+      mousemove(event, view) {
+        const held = event.metaKey || event.ctrlKey;
+        const offset = held
+          ? view.posAtCoords({ x: event.clientX, y: event.clientY })
+          : null;
+        const range = offset == null ? null : wordRangeAt(view.state.doc, offset);
+        if (range?.from !== lastLink?.from || range?.to !== lastLink?.to) {
+          lastLink = range;
+          view.dispatch({ effects: setGotoLink.of(range) });
+        }
+        return false;
+      },
+      mouseleave(_event, view) {
+        if (lastLink) {
+          lastLink = null;
+          view.dispatch({ effects: setGotoLink.of(null) });
+        }
+        return false;
+      },
+      keyup(event, view) {
+        if ((event.key === "Meta" || event.key === "Control") && lastLink) {
+          lastLink = null;
+          view.dispatch({ effects: setGotoLink.of(null) });
+        }
+        return false;
       },
     }),
     EditorView.updateListener.of((update) => {

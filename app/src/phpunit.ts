@@ -1,9 +1,13 @@
 // PHPUnit 測試執行面板：spawn `phpunit --teamcity`，解析事件流成樹狀結果。
+// 另提供編輯器測試 gutter（▶ 單一測試，--filter）。
+import { gutter, GutterMarker, type EditorView } from "@codemirror/view";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+import type { FileCoverage } from "./coverage";
 import type { Editor } from "./editor";
-import { toggleToolPanel } from "./toolpanel";
+import { toastError, toastInfo } from "./toast";
+import { openToolPanel, toggleToolPanel } from "./toolpanel";
 
 type Status = "running" | "passed" | "failed" | "error" | "ignored";
 
@@ -71,17 +75,28 @@ export class PhpUnitPanel {
 
   private toolbarRun = document.getElementById("phpunit-run")!;
   private toolbarRunFile = document.getElementById("phpunit-run-file")!;
+  private toolbarRerun = document.getElementById("phpunit-rerun-failed")! as HTMLButtonElement;
+  private toolbarCoverage = document.getElementById("phpunit-coverage")! as HTMLButtonElement;
+  private toolbarCovClear = document.getElementById("phpunit-cov-clear")! as HTMLButtonElement;
   private toolbarStop = document.getElementById("phpunit-stop")! as HTMLButtonElement;
+  private coverageMode = false;
   private summaryEl = document.getElementById("phpunit-summary")!;
   private treeEl = document.getElementById("phpunit-tree")!;
   private logEl = document.getElementById("phpunit-log")!;
 
   constructor(private editor: Editor) {
+    panelInstance = this; // 測試 gutter（editor.ts 掛的擴充）由此呼叫 runSingle
     document.getElementById("phpunit-toggle")!.addEventListener("click", () => {
       toggleToolPanel("phpunit");
     });
     this.toolbarRun.addEventListener("click", () => void this.run());
     this.toolbarRunFile.addEventListener("click", () => void this.run(this.editor.activePath ?? undefined));
+    this.toolbarRerun.addEventListener("click", () => void this.rerunFailed());
+    this.toolbarCoverage.addEventListener("click", () => void this.run(undefined, undefined, true));
+    this.toolbarCovClear.addEventListener("click", () => {
+      this.editor.clearCoverage();
+      this.toolbarCovClear.disabled = true;
+    });
     this.toolbarStop.addEventListener("click", () => void this.stop());
 
     void listen<string>("phpunit-line", (e) => this.onLine(e.payload));
@@ -90,6 +105,7 @@ export class PhpUnitPanel {
       this.running = false;
       this.toolbarStop.disabled = true;
       this.render();
+      if (this.coverageMode) void this.loadCoverage();
     });
   }
 
@@ -97,22 +113,77 @@ export class PhpUnitPanel {
     this.root = root;
   }
 
-  async run(file?: string): Promise<void> {
+  async run(file?: string, filter?: string, coverage = false): Promise<void> {
     if (!this.root) return;
     this.roots = [];
     this.stack = [];
     this.currentTest = null;
+    this.coverageMode = coverage;
     this.logEl.textContent = "";
     this.running = true;
     this.toolbarStop.disabled = false;
     this.render();
     try {
-      await invoke("phpunit_run", { root: this.root, file: file ?? null });
+      await invoke("phpunit_run", {
+        root: this.root, file: file ?? null, filter: filter ?? null, coverage,
+      });
     } catch (e) {
       this.running = false;
       this.toolbarStop.disabled = true;
       this.appendLog(`啟動失敗：${e}`);
     }
+  }
+
+  /** 測試跑完（含覆蓋率）後：解析 clover，套進編輯器 gutter，顯示整體覆蓋率。 */
+  private async loadCoverage(): Promise<void> {
+    this.coverageMode = false;
+    let files: FileCoverage[];
+    try {
+      files = await invoke<FileCoverage[]>("phpunit_read_coverage");
+    } catch (e) {
+      toastError(`${e}`);
+      return;
+    }
+    this.editor.applyCoverage(files);
+    this.toolbarCovClear.disabled = files.length === 0;
+    let covered = 0;
+    let total = 0;
+    for (const f of files) {
+      covered += f.covered.length;
+      total += f.covered.length + f.uncovered.length;
+    }
+    const pct = total ? ((covered / total) * 100).toFixed(1) : "0";
+    toastInfo(`覆蓋率 ${pct}%（${covered}/${total} 行，${files.length} 檔）`);
+  }
+
+  /** 測試 gutter ▶：跑單一測試方法（開面板看結果）。 */
+  runSingle(file: string, method: string): void {
+    openToolPanel("phpunit");
+    // PhpStorm 慣例的 filter regex：方法名結尾或帶 data set 後綴
+    void this.run(file, `::${method}( with data set .*)?$`);
+  }
+
+  /** 收集上一輪失敗/錯誤的測試方法名，組 --filter 一次重跑（data set 後綴一併涵蓋）。 */
+  private failedMethods(): string[] {
+    const methods = new Set<string>();
+    const walk = (nodes: PhpUnitNode[]) => {
+      for (const n of nodes) {
+        if (n.kind === "test" && (n.status === "failed" || n.status === "error")) {
+          const base = n.name.split(/[\s(]/, 1)[0];
+          if (base) methods.add(base);
+        }
+        walk(n.children);
+      }
+    };
+    walk(this.roots);
+    return [...methods];
+  }
+
+  private async rerunFailed(): Promise<void> {
+    const methods = this.failedMethods();
+    if (methods.length === 0) return;
+    const escaped = methods.map((m) => m.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    await this.run(undefined, `::(${escaped.join("|")})( with data set .*)?$`);
   }
 
   async stop(): Promise<void> {
@@ -196,6 +267,7 @@ export class PhpUnitPanel {
   private render(): void {
     const c = this.countAll();
     const total = c.running + c.passed + c.failed + c.error + c.ignored;
+    this.toolbarRerun.disabled = this.running || c.failed + c.error === 0;
     this.summaryEl.textContent = this.running
       ? `執行中… 共 ${total} 測試．通過 ${c.passed}．失敗 ${c.failed + c.error}`
       : total === 0
@@ -246,4 +318,51 @@ export class PhpUnitPanel {
     }
     void this.editor.open(node.file, { path: node.file, line, character: 0 });
   }
+}
+
+// ── 測試 gutter：test 方法行顯示 ▶，點擊跑單一測試 ─────
+let panelInstance: PhpUnitPanel | null = null;
+
+/** 命中回傳測試方法名：`function testXxx(` 或前一非空行有 `#[Test]` 屬性。 */
+function testMethodAt(view: EditorView, lineFrom: number): string | null {
+  const doc = view.state.doc;
+  const line = doc.lineAt(lineFrom);
+  const m = /^\s*(?:public\s+)?(?:static\s+)?function\s+(\w+)\s*\(/.exec(line.text);
+  if (!m) return null;
+  if (m[1].startsWith("test")) return m[1];
+  // 屬性寫法：往上找最近的非空行是否為 #[Test]（中間允許其他屬性行）
+  for (let n = line.number - 1; n >= Math.max(1, line.number - 5); n--) {
+    const prev = doc.line(n).text.trim();
+    if (prev === "") break;
+    if (/^#\[\s*(PHPUnit\\Framework\\Attributes\\)?Test\b/.test(prev)) return m[1];
+    if (!prev.startsWith("#[")) break;
+  }
+  return null;
+}
+
+const runTestMarker = new (class extends GutterMarker {
+  toDOM() {
+    const span = document.createElement("span");
+    span.className = "cm-test-run";
+    span.textContent = "▶";
+    span.title = "執行此測試";
+    return span;
+  }
+})();
+
+/** editor.ts 對測試檔掛的 gutter 擴充。 */
+export function phpunitGutter(path: string) {
+  return gutter({
+    class: "cm-test-gutter",
+    lineMarker: (view, block) => (testMethodAt(view, block.from) ? runTestMarker : null),
+    lineMarkerChange: (update) => update.docChanged,
+    domEventHandlers: {
+      mousedown(view, block) {
+        const method = testMethodAt(view, block.from);
+        if (!method || !panelInstance) return false;
+        panelInstance.runSingle(path, method);
+        return true;
+      },
+    },
+  });
 }

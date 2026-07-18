@@ -46,16 +46,31 @@ export class DbgpClient {
       if (on) void this.setBreakpoint(path, line);
       else void this.removeBreakpoint(path, line);
     });
+    breakpoints.onCondition((path, line) => {
+      if (!this.connected) return;
+      // 條件變更：DBGp 沒有「改條件」指令，先移除再用新條件重設
+      void this.removeBreakpoint(path, line).then(() => this.setBreakpoint(path, line));
+    });
     await invoke("dbg_listen", { port });
   }
 
-  command(cmd: string, args: Record<string, string | number> = {}): Promise<Element> {
+  /** data 若給定，以 base64 附在 `--` 之後（DBGp eval / 條件式斷點的運算式）。 */
+  command(cmd: string, args: Record<string, string | number> = {}, data?: string): Promise<Element> {
     const id = this.txid++;
     let line = `${cmd} -i ${id}`;
     for (const [k, v] of Object.entries(args)) line += ` -${k} ${v}`;
+    if (data !== undefined) line += ` -- ${utf8ToBase64(data)}`;
     const promise = new Promise<Element>((resolve) => this.pending.set(id, resolve));
     void invoke("dbg_send", { command: line });
     return promise;
+  }
+
+  /** 在目前中斷點求值一個 PHP 運算式；失敗回傳 null。 */
+  async evaluate(expr: string): Promise<Variable | null> {
+    const doc = await this.command("eval", {}, expr);
+    if (doc.getAttribute("success") === "0") return null;
+    const prop = doc.querySelector("property");
+    return prop ? parseProperty(prop) : null;
   }
 
   run = (): void => void this.command("run");
@@ -118,11 +133,12 @@ export class DbgpClient {
   }
 
   private async setBreakpoint(path: string, line: number): Promise<void> {
-    const doc = await this.command("breakpoint_set", {
-      t: "line",
-      f: pathToUri(path),
-      n: line,
-    });
+    const condition = breakpoints.condition(path, line);
+    const doc = await this.command(
+      "breakpoint_set",
+      { t: condition ? "conditional" : "line", f: pathToUri(path), n: line },
+      condition,
+    );
     const id = doc.getAttribute("id");
     if (id) this.bpIds.set(`${path}:${line}`, id);
   }
@@ -151,6 +167,12 @@ function parseProperty(node: Element): Variable {
     value,
     children,
   };
+}
+
+function utf8ToBase64(s: string): string {
+  let binary = "";
+  for (const byte of new TextEncoder().encode(s)) binary += String.fromCharCode(byte);
+  return btoa(binary);
 }
 
 function decodeBase64(raw: string): string {

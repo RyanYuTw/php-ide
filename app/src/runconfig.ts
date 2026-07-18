@@ -1,6 +1,7 @@
 // Run Configurations：自訂指令（php artisan serve 等）一鍵送進終端機執行。
 // 設定以 localStorage 依專案 root 持久化。
-import { invoke } from "@tauri-apps/api/core";
+import { alertDialog, confirmDialog, promptDialog } from "./dialog";
+import { runInTerminal } from "./terminal";
 
 interface RunConfig {
   name: string;
@@ -14,8 +15,8 @@ export class RunConfigBar {
 
   constructor() {
     document.getElementById("run-exec")!.addEventListener("click", () => void this.run());
-    document.getElementById("run-add")!.addEventListener("click", () => this.add());
-    document.getElementById("run-del")!.addEventListener("click", () => this.del());
+    document.getElementById("run-add")!.addEventListener("click", () => void this.add());
+    document.getElementById("run-del")!.addEventListener("click", () => void this.del());
   }
 
   setRoot(root: string): void {
@@ -61,26 +62,26 @@ export class RunConfigBar {
   /** 把指令當輸入打進終端機 shell（結尾送 Enter）。 */
   private async run(): Promise<void> {
     if (!this.root) {
-      alert("先開啟資料夾");
+      void alertDialog("先開啟資料夾");
       return;
     }
     const cfg = this.current();
     if (!cfg) return;
     try {
-      await invoke("pty_write", { data: `${cfg.cmd}\r` });
+      await runInTerminal(cfg.cmd);
     } catch (e) {
-      alert(`執行失敗：${e}`);
+      void alertDialog(`執行失敗：${e}`);
     }
   }
 
-  private add(): void {
+  private async add(): Promise<void> {
     if (!this.root) {
-      alert("先開啟資料夾");
+      void alertDialog("先開啟資料夾");
       return;
     }
-    const name = prompt("設定名稱", "")?.trim();
+    const name = await promptDialog("設定名稱");
     if (!name) return;
-    const cmd = prompt("指令", "php artisan serve")?.trim();
+    const cmd = await promptDialog("指令", "php artisan serve");
     if (!cmd) return;
     this.configs.push({ name, cmd });
     this.persist();
@@ -88,10 +89,10 @@ export class RunConfigBar {
     this.select.value = String(this.configs.length - 1);
   }
 
-  private del(): void {
+  private async del(): Promise<void> {
     const idx = Number(this.select.value);
     const cfg = this.configs[idx];
-    if (!cfg || !confirm(`刪除執行設定「${cfg.name}」？`)) return;
+    if (!cfg || !(await confirmDialog(`刪除執行設定「${cfg.name}」？`, { ok: "刪除" }))) return;
     this.configs.splice(idx, 1);
     this.persist();
     this.render();

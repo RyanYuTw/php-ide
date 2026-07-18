@@ -8,59 +8,77 @@
   <body>
     <div id="app">
       <nav id="activity-bar">
-        <button id="git-toggle" class="activity-btn" title="Git">⎇</button>
-        <button id="debug-toggle" class="activity-btn" title="除錯">🐞</button>
-        <button id="plugin-toggle" class="activity-btn" title="外掛">🧩</button>
-        <button id="phpunit-toggle" class="activity-btn" title="PHPUnit">🧪</button>
-        <button id="structure-toggle" class="activity-btn" title="檔案結構 (⌘F12)">☰</button>
-        <button id="db-toggle" class="activity-btn" title="資料庫">🛢</button>
-        <button id="todo-toggle" class="activity-btn" title="TODO">☑</button>
-        <button id="history-toggle" class="activity-btn" title="本地歷史">🕘</button>
-        <button id="bookmarks-toggle" class="activity-btn" title="書籤 (F3 加入)">🔖</button>
-        <button id="chat-toggle" class="activity-btn" title="Claude 助手">✳</button>
-        <button id="settings-toggle" class="activity-btn activity-btn-bottom" title="設定">⚙</button>
+        <button id="git-toggle" class="activity-btn" title="Git"><i class="codicon codicon-source-control"></i></button>
+        <button id="debug-toggle" class="activity-btn" title="除錯"><i class="codicon codicon-debug-alt"></i></button>
+        <button id="plugin-toggle" class="activity-btn" title="外掛"><i class="codicon codicon-extensions"></i></button>
+        <button id="phpunit-toggle" class="activity-btn" title="PHPUnit"><i class="codicon codicon-beaker"></i></button>
+        <button id="structure-toggle" class="activity-btn" title="檔案結構 (⌘F12)"><i class="codicon codicon-list-tree"></i></button>
+        <button id="db-toggle" class="activity-btn" title="資料庫"><i class="codicon codicon-database"></i></button>
+        <button id="todo-toggle" class="activity-btn" title="TODO"><i class="codicon codicon-checklist"></i></button>
+        <button id="problems-toggle" class="activity-btn" title="Problems（PHPStan）"><i class="codicon codicon-warning"></i></button>
+        <button id="composer-toggle" class="activity-btn" title="Composer"><i class="codicon codicon-package"></i></button>
+        <button id="http-toggle" class="activity-btn" title="HTTP Client（.http 檔）"><i class="codicon codicon-globe"></i></button>
+        <button id="history-toggle" class="activity-btn" title="本地歷史"><i class="codicon codicon-history"></i></button>
+        <button id="bookmarks-toggle" class="activity-btn" title="書籤 (F3 加入)"><i class="codicon codicon-bookmark"></i></button>
+        <button id="chat-toggle" class="activity-btn" title="Claude 助手"><i class="codicon codicon-sparkle"></i></button>
+        <button id="help-toggle" class="activity-btn activity-btn-bottom" title="快捷鍵一覽（⌘/）"><i class="codicon codicon-question"></i></button>
+        <button id="settings-toggle" class="activity-btn" title="設定"><i class="codicon codicon-settings-gear"></i></button>
       </nav>
       <aside id="sidebar">
         <div id="sidebar-header">
           <button id="open-folder" title="開啟資料夾">開啟資料夾</button>
+          <button id="recent-projects" title="最近專案"><i class="codicon codicon-folder-library"></i></button>
         </div>
         <div id="filetree"></div>
       </aside>
       <div id="main">
-        <div id="tabs-row">
-          <div id="tabs"></div>
+        <!-- editor groups（分割編輯器）由 editor.ts 動態建立；run-bar 會被移進第一組的分頁列 -->
+        <div id="editor-area">
           <div id="run-bar">
             <select id="run-select" title="執行設定"></select>
-            <button id="run-exec" title="在終端機執行選取的設定">▶</button>
-            <button id="run-add" title="新增執行設定">＋</button>
-            <button id="run-del" title="刪除選取的設定">－</button>
+            <button id="run-exec" title="在終端機執行選取的設定"><i class="codicon codicon-play"></i></button>
+            <button id="run-add" title="新增執行設定"><i class="codicon codicon-add"></i></button>
+            <button id="run-del" title="刪除選取的設定"><i class="codicon codicon-remove"></i></button>
+            <button id="artisan-menu" title="Laravel Artisan" style="display: none"><i class="codicon codicon-rocket"></i></button>
           </div>
         </div>
-        <div id="editor"></div>
-        <div id="status-bar"><span class="status-left"><span id="status-lsp">LSP：未啟動</span><span id="status-git" title="Git：點擊 commit"></span></span><span id="status-file"></span></div>
+        <div id="status-bar"><span class="status-left"><span id="status-lsp">LSP：未啟動</span><span id="status-git" title="Git：點擊 commit"></span></span><span class="status-right"><span id="status-file"></span><span id="status-indent" title="縮排（點擊切換）"></span><span id="status-eol" title="行尾字元（點擊切換）"></span><span id="status-cursor" title="跳到行（⌘L）"></span><span id="status-bell" title="通知"><i class="codicon codicon-bell"></i><span id="status-bell-badge"></span></span></span></div>
       </div>
       <div id="terminal-panel">
+        <div id="terminal-tabs"></div>
         <div id="terminal"></div>
       </div>
       <aside id="debug-panel">
         <div id="debug-toolbar">
-          <button data-cmd="run" title="繼續">▶</button>
-          <button data-cmd="step_over" title="逐行（Step Over）">⤼</button>
-          <button data-cmd="step_into" title="進入（Step Into）">⤵</button>
-          <button data-cmd="step_out" title="跳出（Step Out）">⤴</button>
-          <button data-cmd="stop" title="停止">⏹</button>
+          <button data-cmd="run" title="繼續"><i class="codicon codicon-debug-continue"></i></button>
+          <button data-cmd="step_over" title="逐行（Step Over）"><i class="codicon codicon-debug-step-over"></i></button>
+          <button data-cmd="step_into" title="進入（Step Into）"><i class="codicon codicon-debug-step-into"></i></button>
+          <button data-cmd="step_out" title="跳出（Step Out）"><i class="codicon codicon-debug-step-out"></i></button>
+          <button data-cmd="stop" title="停止"><i class="codicon codicon-debug-stop"></i></button>
         </div>
-        <div id="debug-status">等待 Xdebug 連線（port 9003）</div>
-        <div class="debug-section-title">呼叫堆疊</div>
-        <div id="debug-stack"></div>
-        <div class="debug-section-title">變數</div>
-        <div id="debug-vars"></div>
+        <!-- 內容包在 debug-body 捲動，讓拖拉把手固定在面板邊緣不跟著捲 -->
+        <div id="debug-body">
+          <div id="debug-status">等待 Xdebug 連線（port 9003）</div>
+          <div class="debug-section-title">呼叫堆疊</div>
+          <div id="debug-stack"></div>
+          <div class="debug-section-title">變數</div>
+          <div id="debug-vars"></div>
+          <div class="debug-section-title">監看式</div>
+          <div id="debug-watches"></div>
+          <input id="debug-watch-input" class="debug-eval-input" placeholder="新增監看運算式，Enter 加入" />
+          <div class="debug-section-title">Evaluate Expression</div>
+          <input id="debug-eval-input" class="debug-eval-input" placeholder="輸入運算式，Enter 求值" />
+          <div id="debug-eval-result"></div>
+        </div>
       </aside>
       <aside id="phpunit-panel">
         <div id="phpunit-toolbar">
-          <button id="phpunit-run" title="執行全部測試">▶ 全部</button>
-          <button id="phpunit-run-file" title="執行目前檔案">▶ 目前檔案</button>
-          <button id="phpunit-stop" title="停止" disabled>⏹</button>
+          <button id="phpunit-run" title="執行全部測試"><i class="codicon codicon-run-all"></i> 全部</button>
+          <button id="phpunit-run-file" title="執行目前檔案"><i class="codicon codicon-play"></i> 目前檔案</button>
+          <button id="phpunit-rerun-failed" title="重跑失敗的測試" disabled><i class="codicon codicon-debug-rerun"></i> 重跑失敗</button>
+          <button id="phpunit-coverage" title="含覆蓋率執行（需 Xdebug 或 pcov）"><i class="codicon codicon-shield"></i> 覆蓋率</button>
+          <button id="phpunit-cov-clear" title="清除覆蓋率標記" disabled><i class="codicon codicon-clear-all"></i></button>
+          <button id="phpunit-stop" title="停止" disabled><i class="codicon codicon-debug-stop"></i></button>
         </div>
         <div id="phpunit-summary">尚未執行測試</div>
         <div class="debug-section-title">測試結果</div>
@@ -70,14 +88,22 @@
       </aside>
       <aside id="git-panel">
         <div id="git-toolbar">
-          <span id="git-branch"></span>
+          <span id="git-branch" title="切換分支"></span>
+          <span id="git-sync" title="對 upstream 的 ahead/behind"></span>
           <span class="git-spacer"></span>
+          <button id="git-pull" title="Pull"><i class="codicon codicon-arrow-down"></i></button>
+          <button id="git-push" title="Push"><i class="codicon codicon-arrow-up"></i></button>
+          <button id="git-stash" title="Stash 變更"><i class="codicon codicon-archive"></i></button>
+          <button id="git-repo-log" title="Commit 歷史（整個 repo）"><i class="codicon codicon-git-commit"></i></button>
+          <button id="git-log" title="目前檔案歷史"><i class="codicon codicon-history"></i></button>
+          <button id="git-blame" title="目前檔案 Blame"><i class="codicon codicon-person"></i></button>
           <button id="git-stage-all" title="stage 全部變更">＋全部</button>
-          <button id="git-refresh" title="重新整理">⟳</button>
+          <button id="git-refresh" title="重新整理"><i class="codicon codicon-refresh"></i></button>
         </div>
         <div id="git-files"></div>
         <div id="git-commit-area">
           <textarea id="git-message" rows="3" placeholder="commit 訊息…（Cmd+Enter 送出）"></textarea>
+          <label id="git-amend-label" title="修正上一個 commit（訊息自動帶入，可修改）"><input type="checkbox" id="git-amend"> Amend（修正上一個 commit）</label>
           <button id="git-commit-btn">Commit</button>
           <div id="git-result" class="git-result"></div>
         </div>
@@ -95,8 +121,30 @@
         <div id="history-list"></div>
         <div id="history-diff"></div>
       </aside>
+      <aside id="composer-panel">
+        <div id="composer-header">Composer<span class="git-spacer"></span>
+          <button id="composer-install" title="composer install">install</button>
+          <button id="composer-update" title="composer update">update</button>
+          <button id="composer-dump" title="composer dump-autoload">dump</button>
+          <button id="composer-require" title="composer require …"><i class="codicon codicon-add"></i></button>
+          <button id="composer-refresh" title="重新整理"><i class="codicon codicon-refresh"></i></button>
+        </div>
+        <div id="composer-summary"></div>
+        <div id="composer-list"></div>
+      </aside>
+      <aside id="problems-panel">
+        <div id="problems-header">Problems<span class="git-spacer"></span><button id="problems-run" title="執行 PHPStan"><i class="codicon codicon-play"></i> 分析</button></div>
+        <div id="problems-summary"></div>
+        <div id="problems-list"></div>
+      </aside>
+      <aside id="http-panel">
+        <div id="http-header">HTTP Client<span class="git-spacer"></span>
+          <select id="http-env" title="環境（http-client.env.json）" style="display: none"></select>
+          <span class="http-hint">在 .http 檔按 ⌘Enter 送出</span></div>
+        <div id="http-result"></div>
+      </aside>
       <aside id="todo-panel">
-        <div id="todo-header">TODO<span class="git-spacer"></span><button id="todo-refresh" title="重新掃描">⟳</button></div>
+        <div id="todo-header">TODO<span class="git-spacer"></span><button id="todo-refresh" title="重新掃描"><i class="codicon codicon-refresh"></i></button></div>
         <div id="todo-summary"></div>
         <div id="todo-list"></div>
       </aside>
@@ -104,12 +152,44 @@
         <div id="db-header">資料庫</div>
         <div id="db-form">
           <div class="db-field-row">
+            <select id="db-engine" title="資料庫種類">
+              <option value="mysql">MySQL</option>
+              <option value="postgres">PostgreSQL</option>
+              <option value="sqlite">SQLite</option>
+            </select>
+          </div>
+          <div class="db-field-row" id="db-row-host">
             <input id="db-host" placeholder="127.0.0.1" title="主機" />
             <input id="db-port" placeholder="3306" title="port" size="5" />
           </div>
-          <div class="db-field-row">
+          <div class="db-field-row" id="db-row-auth">
             <input id="db-user" placeholder="root" title="使用者" />
             <input id="db-password" type="password" placeholder="密碼" title="密碼（只存在記憶體）" />
+          </div>
+          <div class="db-field-row" id="db-row-ssh-toggle">
+            <label class="db-checkbox"><input type="checkbox" id="db-ssh-enabled" /> 透過 SSH 連線</label>
+          </div>
+          <div class="db-field-row" id="db-row-ssh-host" style="display: none">
+            <input id="db-ssh-host" placeholder="SSH 主機" title="SSH 主機" />
+            <input id="db-ssh-port" placeholder="22" title="SSH port" size="5" />
+          </div>
+          <div class="db-field-row" id="db-row-ssh-user" style="display: none">
+            <input id="db-ssh-user" placeholder="SSH 使用者" title="SSH 使用者" />
+          </div>
+          <div class="db-field-row" id="db-row-ssh-identity" style="display: none">
+            <input
+              id="db-ssh-identity"
+              placeholder="identity file（選填，預設用 ssh-agent / ~/.ssh/config）"
+              title="SSH identity file"
+            />
+            <button id="db-ssh-identity-browse" title="瀏覽">…</button>
+          </div>
+          <div class="db-field-row" id="db-row-database">
+            <input id="db-database" placeholder="database（選填）" title="資料庫名稱" />
+          </div>
+          <div class="db-field-row" id="db-row-path" style="display: none">
+            <input id="db-path" placeholder="SQLite 檔案路徑" title="檔案路徑" />
+            <button id="db-path-browse" title="瀏覽">…</button>
           </div>
           <div class="db-field-row">
             <button id="db-connect">連線</button>
@@ -117,7 +197,10 @@
           </div>
         </div>
         <div id="db-browser" style="display: none">
-          <select id="db-select" title="資料庫"></select>
+          <div id="db-select-wrap">
+            <input id="db-select-input" placeholder="選擇資料庫…" title="資料庫" autocomplete="off" spellcheck="false" />
+            <div id="db-select-list" style="display: none"></div>
+          </div>
           <div id="db-tables"></div>
           <textarea id="db-sql" rows="4" placeholder="SQL…（⌘Enter 執行）" spellcheck="false"></textarea>
           <button id="db-run">執行</button>
@@ -125,7 +208,7 @@
         </div>
       </aside>
       <aside id="chat-panel">
-        <div id="chat-header"><span>Claude</span><span id="chat-model"></span><button id="chat-new" title="開新對話">新對話</button></div>
+        <div id="chat-header"><span>Claude</span><span id="chat-model"></span><button id="chat-history" title="對話歷史"><i class="codicon codicon-history"></i></button><button id="chat-new" title="開新對話">新對話</button></div>
         <div id="chat-options">
           <select id="chat-model-select" title="模型">
             <option value="">預設模型</option>
@@ -142,9 +225,15 @@
           </select>
         </div>
         <div id="chat-log"></div>
+        <div id="chat-jump-wrap"><button id="chat-jump" title="跳到最新">⬇ 最新</button></div>
+        <div id="chat-context">
+          <button id="chat-add-file" title="附上目前檔案的 @ 路徑">＋檔案</button>
+          <button id="chat-add-sel" title="附上編輯器選取的程式碼">＋選取</button>
+          <span id="chat-chips"></span>
+        </div>
         <div id="chat-inputbar">
           <textarea id="chat-input" rows="3" placeholder="問 Claude…（Enter 送出，Shift+Enter 換行）"></textarea>
-          <button id="chat-stop" title="中斷" disabled>⏹</button>
+          <button id="chat-stop" title="中斷" disabled><i class="codicon codicon-debug-stop"></i></button>
         </div>
       </aside>
     </div>
