@@ -245,6 +245,38 @@ export class Refactor {
     }
     return true;
   }
+
+  // ── Introduce Variable / Field / Constant ─────────
+  /** 把游標選取的運算式抽成變數/欄位/常數（走 phpls/introduce）。 */
+  async introduce(kind: "variable" | "field" | "constant"): Promise<void> {
+    const path = this.editor.activePath;
+    const view = this.editor.activeView;
+    if (!path?.endsWith(".php") || !view || !this.lsp.ready) return;
+    const sel = view.state.selection.main;
+    if (sel.empty) {
+      void alertDialog("請先選取一段運算式");
+      return;
+    }
+    const toPos = (offset: number) => {
+      const line = view.state.doc.lineAt(offset);
+      return { line: line.number - 1, character: offset - line.from };
+    };
+    const label = kind === "variable" ? "變數 $" : kind === "field" ? "欄位 $this->" : "常數（大寫）";
+    const name = await promptCenter(`Introduce ${kind}：名稱（${label}）`, "");
+    if (!name) return;
+    try {
+      const result = await this.lsp.request<{ changes: WorkspaceChanges }>("phpls/introduce", {
+        uri: pathToUri(path),
+        start: toPos(sel.from),
+        end: toPos(sel.to),
+        kind,
+        name,
+      });
+      await this.editor.applyWorkspaceEdit(result.changes);
+    } catch (e) {
+      void alertDialog(`Introduce 失敗：${msg(e)}`);
+    }
+  }
 }
 
 function msg(e: unknown): string {

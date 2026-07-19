@@ -423,6 +423,149 @@ pub fn call_args_edit(src: &str, offset: usize, specs: &[ParamSpec], is_ctor: bo
     ))
 }
 
+// ── Introduce Variable / Field / Constant ───────────
+
+/// 選取範圍能否當成「一個運算式」的節點種類白名單。
+fn is_expr_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "binary_expression" | "unary_op_expression" | "conditional_expression"
+            | "function_call_expression" | "member_call_expression" | "scoped_call_expression"
+            | "nullsafe_member_call_expression" | "member_access_expression"
+            | "nullsafe_member_access_expression" | "subscript_expression"
+            | "class_constant_access_expression" | "object_creation_expression"
+            | "array_creation_expression" | "cast_expression" | "parenthesized_expression"
+            | "variable_name" | "integer" | "float" | "string" | "encapsed_string"
+            | "boolean" | "null" | "name" | "qualified_name"
+    )
+}
+
+/// 找出涵蓋選取範圍 [start,end) 的單一運算式節點（選取兩端的空白會被忽略）。
+fn expr_node<'t>(tree: &'t tree_sitter::Tree, src: &str, start: usize, end: usize) -> Option<Node<'t>> {
+    let bytes = src.as_bytes();
+    let mut s = start;
+    let mut e = end.max(start);
+    while s < e && bytes[s].is_ascii_whitespace() {
+        s += 1;
+    }
+    while e > s && bytes[e - 1].is_ascii_whitespace() {
+        e -= 1;
+    }
+    if s == e {
+        return None;
+    }
+    let mut node = tree.root_node().named_descendant_for_byte_range(s, e)?;
+    // 往上爬到「剛好涵蓋選取、且是運算式」的節點
+    loop {
+        if is_expr_kind(node.kind()) && node.start_byte() <= s && node.end_byte() >= e {
+            return Some(node);
+        }
+        node = node.parent()?;
+    }
+}
+
+/// 爬到涵蓋 `node` 的陳述式（compound_statement 的直接子節點）。
+fn enclosing_statement(node: Node) -> Option<Node> {
+    let mut stmt = node;
+    while let Some(parent) = stmt.parent() {
+        if matches!(parent.kind(), "compound_statement" | "program") {
+            return Some(stmt);
+        }
+        stmt = parent;
+    }
+    None
+}
+
+/// 某 byte offset 所在行的行首縮排字串。
+fn line_indent(src: &str, offset: usize) -> String {
+    let line_start = src[..offset].rfind('\n').map_or(0, |i| i + 1);
+    src[line_start..]
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect()
+}
+
+/// 爬到涵蓋 `node` 的類別/介面/trait/enum 宣告，回傳（body 的 `{` 之後 byte 位置, 成員縮排）。
+fn class_body_insert(src: &str, node: Node) -> Option<(usize, String)> {
+    let mut cur = node;
+    loop {
+        if matches!(
+            cur.kind(),
+            "class_declaration" | "trait_declaration" | "enum_declaration"
+        ) {
+            let body = cur.child_by_field_name("body")?;
+            let class_indent = line_indent(src, cur.start_byte());
+            let member_indent = if class_indent.contains('\t') {
+                format!("{class_indent}\t")
+            } else {
+                format!("{class_indent}    ")
+            };
+            // body.start_byte 指向 `{`，插在其後
+            return Some((body.start_byte() + 1, member_indent));
+        }
+        cur = cur.parent()?;
+    }
+}
+
+/// Introduce Variable：把選取的運算式抽成 `$name = expr;`，放在所在陳述式之前。
+pub fn introduce_variable(src: &str, start: usize, end: usize, name: &str) -> Option<Vec<ByteEdit>> {
+    let tree = analyze::parse(src)?;
+    let expr = expr_node(&tree, src, start, end)?;
+    if expr.kind() == "variable_name" {
+        return None; // 已經是變數，抽出無意義
+    }
+    analyze::enclosing_function(src, expr.start_byte(), expr.end_byte())?;
+    let stmt = enclosing_statement(expr)?;
+    let indent = line_indent(src, stmt.start_byte());
+    let stmt_line_start = src[..stmt.start_byte()].rfind('\n').map_or(0, |i| i + 1);
+    let expr_text = node_text(expr, src);
+    let decl = format!("{indent}${name} = {expr_text};\n");
+    Some(vec![
+        (stmt_line_start, stmt_line_start, decl),
+        (expr.start_byte(), expr.end_byte(), format!("${name}")),
+    ])
+}
+
+/// Introduce Field：抽成 `private $name;` 屬性 + 目前方法內 `$this->name = expr;`。
+pub fn introduce_field(src: &str, start: usize, end: usize, name: &str) -> Option<Vec<ByteEdit>> {
+    let tree = analyze::parse(src)?;
+    let expr = expr_node(&tree, src, start, end)?;
+    analyze::enclosing_function(src, expr.start_byte(), expr.end_byte())?;
+    let (brace_end, member_indent) = class_body_insert(src, expr)?;
+    let stmt = enclosing_statement(expr)?;
+    let stmt_indent = line_indent(src, stmt.start_byte());
+    let stmt_line_start = src[..stmt.start_byte()].rfind('\n').map_or(0, |i| i + 1);
+    let expr_text = node_text(expr, src);
+    let prop = format!("\n{member_indent}private ${name};");
+    let assign = format!("{stmt_indent}$this->{name} = {expr_text};\n");
+    Some(vec![
+        (brace_end, brace_end, prop),
+        (stmt_line_start, stmt_line_start, assign),
+        (expr.start_byte(), expr.end_byte(), format!("$this->{name}")),
+    ])
+}
+
+/// Introduce Constant：把選取的常量運算式抽成類別 `private const NAME = expr;`。
+/// 僅限純字面值（整數/浮點/字串/布林/null），避免抽出有副作用的運算式。
+pub fn introduce_constant(src: &str, start: usize, end: usize, name: &str) -> Option<Vec<ByteEdit>> {
+    let tree = analyze::parse(src)?;
+    let expr = expr_node(&tree, src, start, end)?;
+    if !matches!(
+        expr.kind(),
+        "integer" | "float" | "string" | "encapsed_string" | "boolean" | "null"
+    ) {
+        return None;
+    }
+    let (brace_end, member_indent) = class_body_insert(src, expr)?;
+    let const_name = name.to_uppercase();
+    let expr_text = node_text(expr, src);
+    let decl = format!("\n{member_indent}private const {const_name} = {expr_text};");
+    Some(vec![
+        (brace_end, brace_end, decl),
+        (expr.start_byte(), expr.end_byte(), format!("self::{const_name}")),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,5 +687,48 @@ mod tests {
         assert_eq!(param_default("int $x = 3"), Some("3".into()));
         assert_eq!(param_default("array $a = [1, 2]"), Some("[1, 2]".into()));
         assert_eq!(param_default("int $x"), None);
+    }
+
+    #[test]
+    fn introduce_variable_lifts_expression() {
+        let src = "<?php\nfunction f() {\n    return $a + $b * 2;\n}\n";
+        let start = src.find("$b * 2").unwrap();
+        let end = start + "$b * 2".len();
+        let edits = introduce_variable(src, start, end, "prod").unwrap();
+        let out = apply(src, &edits);
+        assert!(out.contains("    $prod = $b * 2;\n"), "{out}");
+        assert!(out.contains("return $a + $prod;"), "{out}");
+    }
+
+    #[test]
+    fn introduce_variable_bails_on_bare_variable() {
+        let src = "<?php\nfunction f() {\n    return $a;\n}\n";
+        let start = src.find("$a").unwrap();
+        assert!(introduce_variable(src, start, start + 2, "x").is_none());
+    }
+
+    #[test]
+    fn introduce_field_adds_property_and_assignment() {
+        let src = "<?php\nclass C {\n    public function f() {\n        echo strlen($s);\n    }\n}\n";
+        let start = src.find("strlen($s)").unwrap();
+        let end = start + "strlen($s)".len();
+        let edits = introduce_field(src, start, end, "len").unwrap();
+        let out = apply(src, &edits);
+        assert!(out.contains("    private $len;"), "{out}");
+        assert!(out.contains("        $this->len = strlen($s);\n"), "{out}");
+        assert!(out.contains("echo $this->len;"), "{out}");
+    }
+
+    #[test]
+    fn introduce_constant_only_literals() {
+        let src = "<?php\nclass C {\n    public function f() {\n        return $x * 3600;\n    }\n}\n";
+        let start = src.find("3600").unwrap();
+        let edits = introduce_constant(src, start, start + 4, "hour").unwrap();
+        let out = apply(src, &edits);
+        assert!(out.contains("private const HOUR = 3600;"), "{out}");
+        assert!(out.contains("return $x * self::HOUR;"), "{out}");
+        // 非字面值運算式應回 None
+        let call = src.find("$x * 3600").unwrap();
+        assert!(introduce_constant(src, call, call + "$x * 3600".len(), "n").is_none());
     }
 }

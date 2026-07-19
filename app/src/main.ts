@@ -19,7 +19,10 @@ import { DebugPanel } from "./debugpanel";
 import { Editor } from "./editor";
 import { loadEditorConfig } from "./editorconfig";
 import { FileTree } from "./filetree";
+import { FileWatchers } from "./filewatchers";
 import { GenerateMenu } from "./generate";
+import { HierarchyPanel } from "./hierarchy";
+import { QuickDoc } from "./quickdoc";
 import { GitPanel } from "./git";
 import { HistoryPanel } from "./history";
 import { HttpPanel } from "./httpclient";
@@ -76,6 +79,12 @@ refactor.onShowUsages = (word, locations) => void usagesPanel.show(word, locatio
 editor.refactorMenuActions = () => [
   { label: "Move Class…", shortcut: display("refactor.moveClass"), run: () => void refactor.moveClass() },
   { label: "Change Signature…", shortcut: display("refactor.changeSig"), run: () => void refactor.changeSignature() },
+  { label: "Introduce Variable…", run: () => void refactor.introduce("variable") },
+  { label: "Introduce Field…", run: () => void refactor.introduce("field") },
+  { label: "Introduce Constant…", run: () => void refactor.introduce("constant") },
+  { label: "型別階層", shortcut: display("nav.typeHierarchy"), run: () => void hierarchyPanel.showTypeHierarchy() },
+  { label: "呼叫階層", shortcut: display("nav.callHierarchy"), run: () => void hierarchyPanel.showCallHierarchy() },
+  { label: "Quick Documentation", shortcut: display("view.quickDoc"), run: () => void quickDoc.show() },
   { label: "Generate…", shortcut: display("generate"), run: () => generateMenu.open() },
 ];
 const parentDir = (p: string) => p.slice(0, p.lastIndexOf("/"));
@@ -136,6 +145,23 @@ window.addEventListener("keydown", (e) => {
 const sftp = new Sftp();
 // 遠端瀏覽下載覆蓋本地後，重載未編輯的分頁
 sftp.onLocalChanged = () => void editor.reloadCleanTabs();
+const hierarchyPanel = new HierarchyPanel(editor, lsp);
+const quickDoc = new QuickDoc(editor, lsp);
+const fileWatchers = new FileWatchers();
+editor.addSavedListener((path) => fileWatchers.onSaved(path));
+// Call/Type Hierarchy 與 Quick Documentation 的全域快捷鍵
+window.addEventListener("keydown", (e) => {
+  if (matches("nav.typeHierarchy", e)) {
+    e.preventDefault();
+    void hierarchyPanel.showTypeHierarchy();
+  } else if (matches("nav.callHierarchy", e)) {
+    e.preventDefault();
+    void hierarchyPanel.showCallHierarchy();
+  } else if (matches("view.quickDoc", e)) {
+    e.preventDefault();
+    void quickDoc.show();
+  }
+});
 // 檔案樹目錄右鍵「新增 PHP 類別…」：PSR-4 預填 namespace
 tree.extraDirActions = (dir) => [
   {
@@ -147,6 +173,7 @@ tree.extraDirActions = (dir) => [
       });
     },
   },
+  { label: "加到 .gitignore", run: () => void gitPanel.addToGitignore(dir, true) },
   ...(sftp.configured
     ? [{ label: "SFTP 上傳整個目錄", run: () => void sftp.upload([dir]) }]
     : []),
@@ -182,6 +209,7 @@ tree.extraFileActions = (entry) => [
         },
       }]
     : []),
+  { label: "加到 .gitignore", run: () => void gitPanel.addToGitignore(entry.path, false) },
   ...(sftp.configured && sftp.remotePath(entry.path)
     ? [
         { label: "SFTP 上傳", run: () => void sftp.upload([entry.path]) },
@@ -263,6 +291,13 @@ new CommandPalette((): Command[] => [
   { label: "新增 Scratch 檔案", shortcut: display("scratch"), run: () => newScratch() },
   { label: "Zen Mode（只留編輯器）", shortcut: display("view.zen"), run: () => toggleZen() },
   { label: "自訂快捷鍵…", run: () => openKeymapEditor() },
+  { label: "型別階層", shortcut: display("nav.typeHierarchy"), run: () => void hierarchyPanel.showTypeHierarchy() },
+  { label: "呼叫階層", shortcut: display("nav.callHierarchy"), run: () => void hierarchyPanel.showCallHierarchy() },
+  { label: "Quick Documentation", shortcut: display("view.quickDoc"), run: () => void quickDoc.show() },
+  { label: "Introduce Variable…", run: () => void refactor.introduce("variable") },
+  { label: "Introduce Field…", run: () => void refactor.introduce("field") },
+  { label: "Introduce Constant…", run: () => void refactor.introduce("constant") },
+  { label: "File Watchers 設定…", run: () => fileWatchers.openSettings() },
   { label: "SFTP 部署設定…", run: () => sftp.openSettings() },
   ...(sftp.configured
     ? [
@@ -319,6 +354,8 @@ async function openFolder(root: string): Promise<void> {
   bookmarksPanel.setRoot(root);
   runConfigBar.setRoot(root);
   sftp.setRoot(root);
+  hierarchyPanel.setRoot(root);
+  fileWatchers.setRoot(root);
   void artisanMenu.setRoot(root);
   httpPanel.setRoot(root);
   setLaravelRoot(root);

@@ -589,6 +589,138 @@ pub fn git_cherry_pick(root: String, hash: String) -> Result<String, String> {
     git(&root, &["cherry-pick", &hash]).map(|s| s.trim().to_string())
 }
 
+fn valid_commit(hash: &str) -> bool {
+    !hash.is_empty()
+        && !hash.starts_with('-')
+        && !hash.chars().any(|c| c.is_whitespace() || c.is_control() || c == ':')
+}
+
+/// 合併分支到目前分支。衝突（exit 非零但 MERGE_HEAD 存在）視為成功回傳訊息，
+/// 讓前端進解衝突流程；真正失敗才回 Err。
+#[tauri::command]
+pub fn git_merge(root: String, branch: String, no_ff: bool) -> Result<String, String> {
+    if !valid_ref_name(&branch) {
+        return Err("分支名稱不合法".into());
+    }
+    let mut args: Vec<&str> = vec!["merge", "--no-edit"];
+    if no_ff {
+        args.push("--no-ff");
+    }
+    args.push("--");
+    args.push(&branch);
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(&args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.status.success() {
+        return Ok(stdout.trim().to_string());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    // MERGE_HEAD 在 = 進入衝突待解，不算錯誤
+    if git(&root, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok() {
+        Ok(format!("{stdout}{stderr}").trim().to_string())
+    } else {
+        Err(stderr.trim().to_string())
+    }
+}
+
+/// 中止進行中的合併（git merge --abort）。
+#[tauri::command]
+pub fn git_merge_abort(root: String) -> Result<(), String> {
+    git(&root, &["merge", "--abort"]).map(|_| ())
+}
+
+/// 是否正在合併中（MERGE_HEAD 存在）。
+#[tauri::command]
+pub fn git_merge_in_progress(root: String) -> Result<bool, String> {
+    Ok(git(&root, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok())
+}
+
+/// Reset 目前分支到指定 commit：mode 為 soft/mixed/hard。
+#[tauri::command]
+pub fn git_reset(root: String, hash: String, mode: String) -> Result<(), String> {
+    if !valid_commit(&hash) {
+        return Err("commit hash 不合法".into());
+    }
+    let flag = match mode.as_str() {
+        "soft" => "--soft",
+        "mixed" => "--mixed",
+        "hard" => "--hard",
+        _ => return Err("未知的 reset 模式".into()),
+    };
+    git(&root, &["reset", flag, &hash]).map(|_| ())
+}
+
+/// Revert 指定 commit（產生反向 commit）；no_commit 為 true 則只改工作區不 commit。
+#[tauri::command]
+pub fn git_revert(root: String, hash: String, no_commit: bool) -> Result<String, String> {
+    if !valid_commit(&hash) {
+        return Err("commit hash 不合法".into());
+    }
+    let mut args: Vec<&str> = vec!["revert"];
+    if no_commit {
+        args.push("--no-commit");
+    } else {
+        args.push("--no-edit");
+    }
+    args.push("--");
+    args.push(&hash);
+    git(&root, &args).map(|s| s.trim().to_string())
+}
+
+/// 刪除分支（force 用 -D 強制刪未合併分支）。
+#[tauri::command]
+pub fn git_branch_delete(root: String, name: String, force: bool) -> Result<(), String> {
+    if !valid_ref_name(&name) {
+        return Err("分支名稱不合法".into());
+    }
+    let flag = if force { "-D" } else { "-d" };
+    git(&root, &["branch", flag, &name]).map(|_| ())
+}
+
+/// 分支改名（branch -m old new）。
+#[tauri::command]
+pub fn git_branch_rename(root: String, old_name: String, new_name: String) -> Result<(), String> {
+    if !valid_ref_name(&old_name) || !valid_ref_name(&new_name) {
+        return Err("分支名稱不合法".into());
+    }
+    git(&root, &["branch", "-m", &old_name, &new_name]).map(|_| ())
+}
+
+/// 捨棄單一檔案的變更：把 index 與工作區還原回 HEAD（git checkout HEAD -- path）。
+#[tauri::command]
+pub fn git_restore(root: String, path: String) -> Result<(), String> {
+    if path.is_empty() || path.starts_with('-') {
+        return Err("路徑不合法".into());
+    }
+    git(&root, &["checkout", "HEAD", "--", &path]).map(|_| ())
+}
+
+/// 把一條 pattern 附加到專案根 .gitignore（去重，缺檔則建立）。
+#[tauri::command]
+pub fn git_add_to_gitignore(root: String, pattern: String) -> Result<(), String> {
+    let pattern = pattern.trim();
+    if pattern.is_empty() || pattern.contains('\n') {
+        return Err("pattern 不合法".into());
+    }
+    let file = std::path::Path::new(&root).join(".gitignore");
+    let existing = std::fs::read_to_string(&file).unwrap_or_default();
+    if existing.lines().any(|l| l.trim() == pattern) {
+        return Ok(()); // 已存在
+    }
+    let mut content = existing;
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content.push_str(pattern);
+    content.push('\n');
+    std::fs::write(&file, content).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -612,6 +744,52 @@ mod tests {
         assert_eq!(hunks[0], DiffHunk { kind: "added".into(), start: 3, count: 2 });
         assert_eq!(hunks[1], DiffHunk { kind: "modified".into(), start: 11, count: 2 });
         assert_eq!(hunks[2].kind, "deleted");
+    }
+
+    #[test]
+    fn merge_branch_rename_restore_and_gitignore() {
+        let dir = std::env::temp_dir().join(format!("git-merge-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "t@t"],
+            vec!["config", "user.name", "t"],
+        ] {
+            git(&root, &args).unwrap();
+        }
+        let file = dir.join("f.txt");
+        std::fs::write(&file, "base\n").unwrap();
+        git(&root, &["add", "-A"]).unwrap();
+        git(&root, &["commit", "-qm", "init"]).unwrap();
+
+        // 在 feature 分支加一行、合回 main（無衝突快進）
+        git(&root, &["checkout", "-q", "-b", "feature"]).unwrap();
+        std::fs::write(&file, "base\nfeature\n").unwrap();
+        git(&root, &["commit", "-qam", "feat"]).unwrap();
+        git(&root, &["checkout", "-q", "main"]).unwrap();
+        git_merge(root.clone(), "feature".into(), false).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("feature"));
+        assert!(!git_merge_in_progress(root.clone()).unwrap());
+
+        // 分支改名 + 刪除
+        git_branch_rename(root.clone(), "feature".into(), "feat2".into()).unwrap();
+        git_branch_delete(root.clone(), "feat2".into(), true).unwrap();
+        let branches = git_branches(root.clone()).unwrap();
+        assert!(branches.iter().all(|b| b.name != "feature" && b.name != "feat2"));
+
+        // 捨棄檔案變更：改壞再 restore 回 HEAD
+        std::fs::write(&file, "garbage\n").unwrap();
+        git_restore(root.clone(), "f.txt".into()).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap().contains("feature"));
+
+        // .gitignore 去重
+        git_add_to_gitignore(root.clone(), "*.log".into()).unwrap();
+        git_add_to_gitignore(root.clone(), "*.log".into()).unwrap();
+        let ignore = std::fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert_eq!(ignore.matches("*.log").count(), 1, "{ignore}");
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

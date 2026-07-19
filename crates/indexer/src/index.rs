@@ -151,6 +151,38 @@ impl Index {
         out
     }
 
+    /// 繼承鏈往下的所有子型別 FQN（extends/implements/use trait 指向 `fqn` 的類別，遞移閉包）。
+    pub fn subtypes(&self, fqn: &str) -> Vec<String> {
+        let target = fqn.to_lowercase();
+        // 先建「父 → 直接子」對照，再 BFS 展開
+        let mut out: Vec<String> = Vec::new();
+        let mut seen = vec![target.clone()];
+        let mut queue = vec![target];
+        while let Some(current) = queue.pop() {
+            for entry in self.files.iter() {
+                for info in &entry.value().classes {
+                    let is_child = info
+                        .parents
+                        .iter()
+                        .chain(info.interfaces.iter())
+                        .chain(info.traits.iter())
+                        .any(|p| p.to_lowercase() == current);
+                    if !is_child {
+                        continue;
+                    }
+                    let key = info.fqn.to_lowercase();
+                    if seen.contains(&key) || seen.len() > 200 {
+                        continue;
+                    }
+                    seen.push(key.clone());
+                    out.push(info.fqn.clone());
+                    queue.push(key);
+                }
+            }
+        }
+        out
+    }
+
     /// 類別（或 interface/trait/enum）的直接成員。
     /// 成員必定與類別宣告同檔，先定位類別再掃該檔即可。
     pub fn members_of(&self, class_fqn: &str) -> Vec<(PathBuf, Symbol)> {
@@ -324,5 +356,21 @@ mod tests {
         let hits = index.find_by_fqn("Acme\\Base");
         std::fs::remove_dir_all(&root).ok();
         assert_eq!(hits.len(), 1, "被 .gitignore 的 vendor/ 檔案必須照樣索引");
+    }
+
+    #[test]
+    fn subtypes_follows_extends_and_implements_transitively() {
+        let index = Index::new();
+        index.index_source(
+            Path::new("/x/base.php"),
+            "<?php\nnamespace A;\ninterface Shape {}\nclass Base implements Shape {}\nclass Mid extends Base {}\nclass Leaf extends Mid {}\n",
+        );
+        let mut subs = index.subtypes("A\\Base");
+        subs.sort();
+        assert_eq!(subs, vec!["A\\Leaf".to_string(), "A\\Mid".to_string()]);
+        // 介面的實作者也算子型別
+        let ifaces = index.subtypes("A\\Shape");
+        assert!(ifaces.contains(&"A\\Base".to_string()), "{ifaces:?}");
+        assert!(ifaces.contains(&"A\\Leaf".to_string()), "{ifaces:?}");
     }
 }

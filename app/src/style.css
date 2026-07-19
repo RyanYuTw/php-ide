@@ -1629,6 +1629,96 @@ body.chat #chat-panel { display: flex; }
 #usages .qo-item { justify-content: flex-start; }
 #usages .qo-detail { flex: none; max-width: 45%; }
 
+/* Call/Type Hierarchy 面板（共用 qo-box） */
+#hierarchy {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: none;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 12vh;
+  background: rgba(0, 0, 0, 0.35);
+}
+#hierarchy.show { display: flex; }
+#hierarchy .qo-box { padding: 8px; }
+#hierarchy .git-title { padding: 6px 8px 2px; }
+#hierarchy .qo-item { justify-content: flex-start; }
+#hierarchy .qo-detail { flex: none; max-width: 55%; }
+.hierarchy-group {
+  cursor: default !important;
+  color: var(--fg-dim);
+  font-weight: 600;
+  border-top: 1px solid var(--border);
+  margin-top: 2px;
+}
+.hierarchy-group:first-child { border-top: none; margin-top: 0; }
+.hierarchy-group.active { background: transparent !important; color: var(--fg-dim) !important; }
+
+/* Quick Documentation 浮動面板 */
+#quickdoc {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: none;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 14vh;
+  background: rgba(0, 0, 0, 0.25);
+}
+#quickdoc.show { display: flex; }
+.quickdoc-box {
+  width: 560px;
+  max-width: 90vw;
+  max-height: 60vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+}
+.quickdoc-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-dim);
+  font-size: 12px;
+}
+.quickdoc-close {
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 13px;
+}
+.quickdoc-close:hover { color: var(--fg); }
+.quickdoc-body { padding: 10px 12px; overflow-y: auto; }
+.quickdoc-sig {
+  font-family: "JetBrains Mono", "SF Mono", Menlo, monospace;
+  font-size: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  white-space: pre-wrap;
+  color: var(--fg);
+}
+.quickdoc-text { font-size: 12px; line-height: 1.5; white-space: pre-wrap; color: var(--fg); }
+.quickdoc-empty { color: var(--fg-dim); font-size: 12px; }
+
+/* File Watchers 設定對話框 */
+.fw-box { width: 640px; max-width: 92vw; }
+.fw-list { display: flex; flex-direction: column; gap: 6px; max-height: 40vh; overflow-y: auto; margin: 8px 0; }
+.fw-row { display: flex; align-items: center; gap: 6px; }
+.fw-input { flex: 1; min-width: 0; }
+.fw-cmd { flex: 2; }
+.fw-del { padding: 4px 8px; }
+
 .rename-input {
   position: fixed;
   z-index: 100;
@@ -1894,6 +1984,22 @@ body.tool-git #git-panel { display: flex; }
 .git-row-conflict:hover { background: rgba(204, 120, 50, 0.15); }
 .git-path { overflow: hidden; text-overflow: ellipsis; }
 .git-empty { padding: 8px 10px; color: var(--fg-dim); font-size: 12px; }
+.git-merge-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 4px;
+  background: rgba(230, 150, 40, 0.15);
+  border: 1px solid rgba(230, 150, 40, 0.4);
+  border-radius: 4px;
+  color: var(--fg);
+  font-size: 12px;
+}
+.git-discard-btn { color: var(--fg-dim); }
+.git-discard-btn:hover { color: var(--danger, #e05561); }
+.git-row:hover .git-discard-btn { color: var(--fg-dim); }
 #git-commit-area {
   display: flex;
   flex-direction: column;

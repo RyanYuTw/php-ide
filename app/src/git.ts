@@ -4,6 +4,7 @@
 import { confirmDialog, promptDialog } from "./dialog";
 import { invoke } from "@tauri-apps/api/core";
 
+import { showContextMenu } from "./contextmenu";
 import type { Editor } from "./editor";
 import { toggleToolPanel } from "./toolpanel";
 
@@ -227,11 +228,44 @@ export class GitPanel {
     );
 
     this.filesEl.replaceChildren();
+    // 合併進行中：橫幅 + 中止按鈕
+    let merging = false;
+    try {
+      merging = await invoke<boolean>("git_merge_in_progress", { root: this.root });
+    } catch {
+      merging = false;
+    }
+    if (merging) {
+      const banner = document.createElement("div");
+      banner.className = "git-merge-banner";
+      const label = document.createElement("span");
+      label.textContent = "合併進行中，解決衝突後 commit";
+      const abort = document.createElement("button");
+      abort.className = "git-stash-btn";
+      abort.textContent = "中止合併";
+      abort.title = "git merge --abort";
+      abort.addEventListener("click", async () => {
+        if (!(await confirmDialog("中止合併並還原到合併前狀態？", { ok: "中止合併" }))) return;
+        try {
+          await invoke("git_merge_abort", { root: this.root });
+          this.resultEl.textContent = "已中止合併";
+          await this.editor.reloadCleanTabs();
+          this.editor.refreshAllGitDiffs();
+        } catch (e) {
+          this.resultEl.textContent = `中止失敗：${e}`;
+        }
+        await this.renderFiles();
+      });
+      banner.append(label, abort);
+      this.filesEl.append(banner);
+    }
     if (entries.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "git-empty";
-      empty.textContent = "沒有變更";
-      this.filesEl.append(empty);
+      if (!merging) {
+        const empty = document.createElement("div");
+        empty.className = "git-empty";
+        empty.textContent = "沒有變更";
+        this.filesEl.append(empty);
+      }
       return;
     }
     if (conflicts.length > 0) {
@@ -299,8 +333,37 @@ export class GitPanel {
     path.textContent = e.path;
     path.title = e.path;
     row.append(btn, st, path);
+    // 未暫存的檔案可捨棄變更（還原回 HEAD；untracked 則刪檔）
+    if (!staged) {
+      const untracked = e.status[0] === "?";
+      const discard = document.createElement("button");
+      discard.className = "git-stage-btn git-discard-btn";
+      discard.textContent = "↺";
+      discard.title = untracked ? "刪除此未追蹤檔案" : "捨棄變更（還原回 HEAD）";
+      discard.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        void this.discard(e.path, untracked);
+      });
+      row.append(discard);
+    }
     row.addEventListener("click", () => void this.showDiff(e.path, staged));
     return row;
+  }
+
+  /** 捨棄單一檔案變更：tracked 還原回 HEAD、untracked 直接刪除。 */
+  private async discard(path: string, untracked: boolean): Promise<void> {
+    const label = untracked ? "刪除" : "捨棄";
+    if (!(await confirmDialog(`${label}「${path}」的變更？此動作無法復原。`, { ok: label }))) return;
+    try {
+      if (untracked) await invoke("delete_path", { path: `${this.root}/${path}` });
+      else await invoke("git_restore", { root: this.root, path });
+      this.resultEl.textContent = `已${label} ${path}`;
+      await this.editor.reloadCleanTabs();
+      this.editor.refreshAllGitDiffs();
+    } catch (e) {
+      this.resultEl.textContent = `${label}失敗：${e}`;
+    }
+    await this.renderFiles();
   }
 
   private async toggleStage(path: string, staged: boolean): Promise<void> {
@@ -452,13 +515,36 @@ export class GitPanel {
     }
     this.branchMenu.replaceChildren();
     for (const b of branches) {
+      const row = document.createElement("div");
+      row.className = "git-stash-row";
       const item = document.createElement("div");
       item.className = "git-menu-item" + (b.current ? " current" : "");
       item.textContent = (b.current ? "✓ " : "") + b.name;
       if (!b.current) {
+        item.title = "點擊切換到此分支";
         item.addEventListener("click", () => void this.checkout(b.name, false));
       }
-      this.branchMenu.append(item);
+      row.append(item);
+      const mkBtn = (text: string, title: string, fn: () => void) => {
+        const btn = document.createElement("button");
+        btn.className = "git-stash-btn";
+        btn.textContent = text;
+        btn.title = title;
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.branchMenu.classList.remove("show");
+          fn();
+        });
+        return btn;
+      };
+      if (!b.current) {
+        row.append(mkBtn("merge", "合併到目前分支", () => void this.mergeBranch(b.name)));
+      }
+      row.append(mkBtn("✎", "改名", () => void this.renameBranch(b.name)));
+      if (!b.current) {
+        row.append(mkBtn("✕", "刪除分支", () => void this.deleteBranch(b.name)));
+      }
+      this.branchMenu.append(row);
     }
     const create = document.createElement("div");
     create.className = "git-menu-item git-menu-new";
@@ -687,6 +773,61 @@ export class GitPanel {
     await this.renderFiles();
   }
 
+  /** 合併分支到目前分支；衝突則進解衝突流程（面板列出未合併檔）。 */
+  private async mergeBranch(branch: string): Promise<void> {
+    const noFf = await confirmDialog(`合併「${branch}」到目前分支，要保留合併節點（--no-ff）嗎？`, {
+      ok: "保留合併節點",
+      cancel: "允許快進",
+    });
+    try {
+      await invoke<string>("git_merge", { root: this.root, branch, noFf });
+      await this.editor.reloadCleanTabs();
+      this.editor.refreshAllGitDiffs();
+      await this.renderFiles();
+      const merging = await invoke<boolean>("git_merge_in_progress", { root: this.root });
+      this.resultEl.textContent = merging
+        ? `合併「${branch}」有衝突，請在面板解決後 commit`
+        : `已合併「${branch}」`;
+    } catch (e) {
+      this.resultEl.textContent = `合併失敗：${e}`;
+      await this.renderFiles();
+    }
+  }
+
+  private async renameBranch(name: string): Promise<void> {
+    const newName = await promptDialog(`把分支「${name}」改名為：`, name);
+    if (!newName || newName === name) return;
+    try {
+      await invoke("git_branch_rename", { root: this.root, oldName: name, newName });
+      this.resultEl.textContent = `已改名 ${name} → ${newName}`;
+    } catch (e) {
+      this.resultEl.textContent = `改名失敗：${e}`;
+    }
+    await this.refresh();
+  }
+
+  private async deleteBranch(name: string): Promise<void> {
+    if (!(await confirmDialog(`刪除分支「${name}」？`, { ok: "刪除" }))) return;
+    try {
+      await invoke("git_branch_delete", { root: this.root, name, force: false });
+      this.resultEl.textContent = `已刪除分支 ${name}`;
+    } catch (e) {
+      // 未合併分支 -d 會失敗，詢問是否強制 -D
+      if (String(e).includes("not fully merged") || String(e).includes("未")) {
+        if (await confirmDialog(`「${name}」尚未完全合併，強制刪除？`, { ok: "強制刪除" })) {
+          try {
+            await invoke("git_branch_delete", { root: this.root, name, force: true });
+            this.resultEl.textContent = `已強制刪除分支 ${name}`;
+          } catch (e2) {
+            this.resultEl.textContent = `刪除失敗：${e2}`;
+          }
+        }
+      } else {
+        this.resultEl.textContent = `刪除失敗：${e}`;
+      }
+    }
+  }
+
   /** 目前分頁的相對路徑；沒開檔或不在專案內回 null。 */
   private activeRelPath(): string | null {
     const abs = this.editor.activePath;
@@ -766,8 +907,66 @@ export class GitPanel {
     tag.textContent = "標籤";
     tag.title = "在這個 commit 建立標籤";
     tag.addEventListener("click", () => void this.createTag(entry.hash));
-    this.diffTitle.append(back, document.createTextNode(` ${entry.hash}  ${entry.subject} `), cherry, tag);
+    const revert = document.createElement("button");
+    revert.className = "git-hunk-btn";
+    revert.textContent = "Revert";
+    revert.title = "產生反向 commit 撤銷這個變更";
+    revert.addEventListener("click", () => void this.revertCommit(entry));
+    const reset = document.createElement("button");
+    reset.className = "git-hunk-btn";
+    reset.textContent = "Reset 到此";
+    reset.title = "把目前分支移到這個 commit";
+    reset.addEventListener("click", (ev) => {
+      const r = (ev.currentTarget as HTMLElement).getBoundingClientRect();
+      showContextMenu(r.left, r.bottom + 2, [
+        { label: "Soft（保留變更於暫存區）", run: () => void this.resetTo(entry, "soft") },
+        { label: "Mixed（保留變更、取消暫存）", run: () => void this.resetTo(entry, "mixed") },
+        { label: "Hard（丟棄所有變更）", run: () => void this.resetTo(entry, "hard") },
+      ]);
+    });
+    this.diffTitle.append(
+      back,
+      document.createTextNode(` ${entry.hash}  ${entry.subject} `),
+      cherry, tag, revert, reset,
+    );
     this.renderUnified(text);
+  }
+
+  /** Revert：產生反向 commit（衝突則帶回錯誤提示手動解決）。 */
+  private async revertCommit(entry: LogEntry): Promise<void> {
+    if (!(await confirmDialog(`Revert ${entry.hash}「${entry.subject}」（產生一個反向 commit）？`, { ok: "Revert" }))) {
+      return;
+    }
+    try {
+      await invoke("git_revert", { root: this.root, hash: entry.hash, noCommit: false });
+      this.resultEl.textContent = `已 revert ${entry.hash}`;
+      await this.editor.reloadCleanTabs();
+      this.editor.refreshAllGitDiffs();
+      await this.renderFiles();
+      this.closeDiff();
+    } catch (e) {
+      this.resultEl.textContent = `Revert 失敗（可能有衝突，請到 Git 面板解決）：${e}`;
+      await this.renderFiles();
+    }
+  }
+
+  /** Reset 目前分支到某 commit；hard 會丟棄變更故二次確認。 */
+  private async resetTo(entry: LogEntry, mode: "soft" | "mixed" | "hard"): Promise<void> {
+    if (mode === "hard" && !(await confirmDialog(
+      `Hard reset 到 ${entry.hash} 會丟棄所有未提交變更，確定？`, { ok: "Hard reset" },
+    ))) {
+      return;
+    }
+    try {
+      await invoke("git_reset", { root: this.root, hash: entry.hash, mode });
+      this.resultEl.textContent = `已 reset（${mode}）到 ${entry.hash}`;
+      await this.editor.reloadCleanTabs();
+      this.editor.refreshAllGitDiffs();
+      await this.renderFiles();
+      this.closeDiff();
+    } catch (e) {
+      this.resultEl.textContent = `Reset 失敗：${e}`;
+    }
   }
 
   /** Cherry-pick 選定 commit；衝突時 git 回錯誤，提示到 Git 面板手動解決。 */
@@ -842,6 +1041,20 @@ export class GitPanel {
   showComparison(title: string, text: string): void {
     this.diffTitle.textContent = title;
     this.renderUnified(text);
+  }
+
+  /** 檔案樹右鍵「加到 .gitignore」：以專案相對路徑寫入（目錄補尾斜線）。 */
+  async addToGitignore(absPath: string, isDir: boolean): Promise<void> {
+    if (!this.root || !absPath.startsWith(`${this.root}/`)) return;
+    let pattern = absPath.slice(this.root.length + 1);
+    if (isDir) pattern += "/";
+    try {
+      await invoke("git_add_to_gitignore", { root: this.root, pattern });
+      this.resultEl.textContent = `已加入 .gitignore：${pattern}`;
+      await this.renderFiles();
+    } catch (e) {
+      this.resultEl.textContent = `寫入 .gitignore 失敗：${e}`;
+    }
   }
 
   /** 目前檔案的提交歷史：列在 diff overlay，點一筆看該次 diff。 */

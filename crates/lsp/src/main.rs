@@ -15,6 +15,9 @@ async fn main() {
         .custom_method("phpls/prepareChangeSignature", Backend::prepare_change_signature)
         .custom_method("phpls/changeSignature", Backend::change_signature)
         .custom_method("phpls/safeDeleteCheck", Backend::safe_delete_check)
+        .custom_method("phpls/introduce", Backend::introduce)
+        .custom_method("phpls/typeHierarchy", Backend::type_hierarchy)
+        .custom_method("phpls/callHierarchy", Backend::call_hierarchy)
         .finish();
     Server::new(stdin, stdout, socket).serve(service).await;
 }

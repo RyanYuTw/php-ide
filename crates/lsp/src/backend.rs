@@ -873,6 +873,145 @@ impl Backend {
         }
         Ok(SafeDeleteResult { names, refs })
     }
+
+    /// Introduce Variable / Field / Constant：把選取的運算式抽出。
+    pub async fn introduce(&self, params: IntroduceParams) -> Result<IntroduceResult> {
+        let src = self.doc_text(&params.uri).ok_or_else(|| invalid("讀不到檔案"))?;
+        let start = analyze::byte_offset(&src, params.start.line, params.start.character);
+        let end = analyze::byte_offset(&src, params.end.line, params.end.character);
+        let name = params.name.trim();
+        if name.is_empty() {
+            return Err(invalid("名稱不可為空"));
+        }
+        let edits = match params.kind.as_str() {
+            "variable" => refactor::introduce_variable(&src, start, end, name),
+            "field" => refactor::introduce_field(&src, start, end, name),
+            "constant" => refactor::introduce_constant(&src, start, end, name),
+            _ => return Err(invalid("未知的 Introduce 種類")),
+        }
+        .ok_or_else(|| invalid("選取範圍無法抽出（需選一個運算式，Constant 僅限字面值）"))?;
+        let mut changes = HashMap::new();
+        changes.insert(params.uri.clone(), Self::byte_edits_to_text_edits(&src, &edits));
+        Ok(IntroduceResult { changes })
+    }
+
+    /// 由 fqn 建一個階層節點（名稱 + 定義位置）。
+    fn hierarchy_node(&self, fqn: &str) -> HierarchyNode {
+        let short = fqn.rsplit('\\').next().unwrap_or(fqn).to_string();
+        let loc = self
+            .index
+            .find_by_fqn(fqn)
+            .into_iter()
+            .next()
+            .and_then(|(path, sym)| {
+                Url::from_file_path(&path).ok().map(|u| (u.to_string(), sym.line))
+            });
+        HierarchyNode {
+            name: short,
+            detail: fqn.to_string(),
+            uri: loc.as_ref().map(|(u, _)| u.clone()),
+            line: loc.map(|(_, l)| l).unwrap_or(0),
+        }
+    }
+
+    /// Type Hierarchy：游標所在型別的祖先與子型別。
+    pub async fn type_hierarchy(
+        &self,
+        params: TextDocumentPositionParams,
+    ) -> Result<Option<TypeHierarchyResult>> {
+        let uri = params.text_document.uri;
+        let src = self.doc_text(&uri).ok_or_else(|| invalid("讀不到檔案"))?;
+        let offset = analyze::byte_offset(&src, params.position.line, params.position.character);
+        let fqn = self
+            .resolve_word(&src, offset)
+            .into_iter()
+            .find(|(_, s)| {
+                matches!(
+                    s.kind,
+                    SymbolKind::Class | SymbolKind::Interface | SymbolKind::Trait | SymbolKind::Enum
+                )
+            })
+            .map(|(_, s)| s.fqn);
+        let Some(fqn) = fqn else {
+            return Ok(None);
+        };
+        let supertypes = self.index.ancestors(&fqn).iter().map(|f| self.hierarchy_node(f)).collect();
+        let subtypes = self.index.subtypes(&fqn).iter().map(|f| self.hierarchy_node(f)).collect();
+        Ok(Some(TypeHierarchyResult {
+            root: self.hierarchy_node(&fqn),
+            supertypes,
+            subtypes,
+        }))
+    }
+
+    /// Call Hierarchy（incoming）：誰呼叫游標所在的方法/函式。
+    pub async fn call_hierarchy(
+        &self,
+        params: TextDocumentPositionParams,
+    ) -> Result<Option<CallHierarchyResult>> {
+        let uri = params.text_document.uri;
+        let src = self.doc_text(&uri).ok_or_else(|| invalid("讀不到檔案"))?;
+        let offset = analyze::byte_offset(&src, params.position.line, params.position.character);
+        let target = self
+            .resolve_word(&src, offset)
+            .into_iter()
+            .find(|(_, s)| matches!(s.kind, SymbolKind::Method | SymbolKind::Function))
+            .map(|(_, s)| s);
+        let Some(target) = target else {
+            return Ok(None);
+        };
+        let overlays = self.overlays();
+        let mut callers: Vec<CallItem> = Vec::new();
+        let mut seen: Vec<(String, u32)> = Vec::new();
+        for (path, line, col) in self.index.find_references(&target.name, &overlays, 500) {
+            let text = match overlays.get(&path) {
+                Some(t) => t.clone(),
+                None => std::fs::read_to_string(&path).unwrap_or_default(),
+            };
+            // 只收「呼叫點」（名稱後面接 `(`）
+            let byte = analyze::byte_offset(&text, line, col);
+            let after = byte + target.name.len();
+            let is_call = text[after..].trim_start().starts_with('(');
+            if !is_call {
+                continue;
+            }
+            // 找涵蓋此呼叫點的方法/函式（同檔符號中，行號 <= 呼叫行的最後一個）
+            let enclosing = indexer::parser::parse_symbols(&text)
+                .into_iter()
+                .filter(|s| {
+                    matches!(s.kind, SymbolKind::Method | SymbolKind::Function) && s.line <= line
+                })
+                .max_by_key(|s| s.line);
+            let (caller_name, caller_detail) = match &enclosing {
+                Some(s) => (s.name.clone(), s.fqn.clone()),
+                None => ("（檔案頂層）".to_string(), String::new()),
+            };
+            let key = (path.to_string_lossy().into_owned(), enclosing.as_ref().map(|s| s.line).unwrap_or(line));
+            if seen.contains(&key) {
+                continue;
+            }
+            seen.push(key);
+            let Ok(file_uri) = Url::from_file_path(&path) else {
+                continue;
+            };
+            callers.push(CallItem {
+                name: caller_name,
+                detail: caller_detail,
+                uri: file_uri.to_string(),
+                line,
+                character: col,
+            });
+        }
+        Ok(Some(CallHierarchyResult {
+            root: HierarchyNode {
+                name: target.name.clone(),
+                detail: target.fqn.clone(),
+                uri: None,
+                line: 0,
+            },
+            callers,
+        }))
+    }
 }
 
 fn invalid(msg: &str) -> tower_lsp::jsonrpc::Error {
@@ -939,6 +1078,57 @@ pub struct SafeDeleteParams {
 pub struct SafeDeleteResult {
     pub names: Vec<String>,
     pub refs: Vec<Location>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntroduceParams {
+    pub uri: Url,
+    pub start: Position,
+    pub end: Position,
+    /// "variable" | "field" | "constant"
+    pub kind: String,
+    pub name: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntroduceResult {
+    pub changes: HashMap<Url, Vec<TextEdit>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HierarchyNode {
+    pub name: String,
+    pub detail: String,
+    pub uri: Option<String>,
+    pub line: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypeHierarchyResult {
+    pub root: HierarchyNode,
+    pub supertypes: Vec<HierarchyNode>,
+    pub subtypes: Vec<HierarchyNode>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallItem {
+    pub name: String,
+    pub detail: String,
+    pub uri: String,
+    pub line: u32,
+    pub character: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CallHierarchyResult {
+    pub root: HierarchyNode,
+    pub callers: Vec<CallItem>,
 }
 
 /// 集合上「取出單一元素」的方法：回傳型別換軌到泛型元素。

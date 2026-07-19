@@ -24,6 +24,9 @@ const SECTIONS: [string, ShortcutEntry[]][] = [
     { keys: "⌥F12", desc: "Peek Definition（內嵌預覽定義，Esc 關閉）" },
     { keys: "⇧F12", desc: "Find Usages（尋找引用）" },
     { keys: "⌘F12", desc: "目前檔案結構（類別/方法一覽）" },
+    { keys: "⌘⇧H", desc: "型別階層（祖先／子型別）" },
+    { keys: "⌘⌥H", desc: "呼叫階層（誰呼叫此方法）" },
+    { keys: "F1", desc: "Quick Documentation（游標處文件面板）" },
   ]],
   ["編輯", [
     { keys: "⌘S / ⌘⇧S", desc: "存檔／全部存檔" },
@@ -50,6 +53,7 @@ const SECTIONS: [string, ShortcutEntry[]][] = [
     { keys: "⌘⌥N", desc: "Inline Variable" },
     { keys: "F6", desc: "Move Class（改 namespace、搬檔）" },
     { keys: "⌘F6", desc: "Change Signature" },
+    { keys: "右鍵選單", desc: "Introduce Variable/Field/Constant（選取運算式後）" },
     { keys: "檔案樹右鍵", desc: "Safe Delete（刪除前列出引用）" },
   ]],
   ["執行與除錯", [
