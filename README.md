@@ -1,4 +1,4 @@
-# open-phpstorm
+# php-ide
 
 以 Rust 打造的 PHP IDE，目標覆蓋 PHP 開發者日常 80% 場景，並深度整合 Claude Code。
 
@@ -26,6 +26,14 @@
 - **核心工作流補齊**（✅ 完成）— 導航歷史（⌘⌥←/→ 回上一個／下一個位置：開檔、跳到定義、跳到行、切分頁都入歷史）、分頁 Session 還原（重開專案恢復上次分頁、分割群組、釘選與游標位置；已刪檔案自動略過）、拖檔進視窗（檔案直接開分頁、資料夾切換專案）、圖片預覽（png/jpg/svg/webp… 開 overlay 檢視，含尺寸與透明棋盤格）、Markdown 預覽（⌘⇧V 右半 overlay，編輯即時更新）、Git 逐 hunk 暫存（diff 檢視每個 @@ 區塊「暫存／取消暫存此區塊」，`git apply --cached`）、Commit Amend（勾選自動帶入上次訊息）
 - **SFTP 部署**（✅ 完成）— Command Palette「SFTP 部署設定…」每專案設定（主機/埠/使用者/私鑰/遠端根目錄；認證走系統 ssh 的 ~/.ssh/config、ssh-agent、金鑰，**不支援密碼欄位**，設定不含敏感資訊）、測試連線、存檔後自動上傳（設定內開關；ControlMaster/ControlPersist 重用連線，連續存檔不重新握手）、檔案樹右鍵「SFTP 上傳」「SFTP 下載（覆蓋本地）」與目錄「SFTP 上傳整個目錄」（自動展開、跳過 .git、單次上限 2000 檔）、遠端上層目錄自動建立
 - **外掛系統**（✅ 完成）— 多來源 Marketplace（內建範例外掛＋自訂 catalog URL＋本機資料夾安裝）、搜尋（名稱/說明/來源）、安裝/更新（版本比對）、啟用/停用、移除、來源管理。外掛實體為 `app data/plugins/<id>/`（plugin.json + main.js），啟動時載入已啟用外掛執行 `activate(api)`；API：`addCommand`（Command Palette）、`addTemplate`（PHP Live Template）、`toast`/`toastError`、`runInTerminal`、`onFileSaved`。安裝/啟用即時生效；停用/移除即時撤下指令與模板，完全卸載需 reload。遠端 catalog 為 JSON 陣列：`[{ "id", "name", "description", "version", "icon", "author", "download" }]`，`download` 指向單一 main.js（ES module）；下載限 1MB、id 限小寫英數與 `-`。安裝遠端外掛前會確認（外掛與 app 同權限執行，僅安裝信任來源）
+
+  > **⚠️ 外掛安裝安全須知**
+  >
+  > - **外掛程式碼以完整 IDE 權限執行**：`main.js` 的 `activate(api)` 與 app 同權限運作，可讀寫任意檔案、送指令進終端機、發起網路請求。安裝外掛等同執行你自行選擇的程式碼——**只安裝你信任的來源**，安裝前請自行審閱 `main.js`。
+  > - **可執行程式碼下載強制 https**：從 catalog 安裝時，`download`（main.js）URL 一律要求 `https://`，避免明文連線被網路中間人竄改注入程式碼（等同 RCE）。catalog 索引本身為 metadata，容忍 http。
+  > - **https 只保護傳輸層**：它確保「程式碼未在傳輸途中被竄改」，**不驗證來源本身是否可信**。惡意但正確地以 https 提供的外掛仍會以完整權限執行。
+  > - **來源與內容限制**：外掛 `id` 限小寫英數與 `-`（防目錄跳脫）、`main.js` 下載上限 1MB、catalog 上限 512KB。本機資料夾安裝（`plugin_install_local`）不經網路，但同樣以完整權限執行，仍需自行確認內容。
+  > - **停用/移除即時撤下**指令與模板，但已執行的副作用（已寫入的檔案、已跑的終端機指令）不會自動還原；完全卸載殘留的 runtime 掛勾需 reload。
 - **快捷鍵自訂**（✅ 完成）— 集中 registry（26 個動作：導航/檔案/編輯/LSP/重構），設定 → 自訂快捷鍵… 面板按鍵擷取重綁（衝突擋下、逐項或全部還原，localStorage 保存）；全域快捷鍵即時生效，編輯器內（CodeMirror keymap）重開分頁生效；右鍵選單快捷鍵標籤跟隨目前綁定
 
 ## 架構
