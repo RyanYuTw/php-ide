@@ -57,6 +57,8 @@ export class DbPanel {
   private browseTable: string | null = null;
   private browseOffset = 0;
   private lastResult: QueryResult | null = null;
+  /** 目前瀏覽表的主鍵欄位；空＝無法安全編輯（格點唯讀） */
+  private pkCols: string[] = [];
   private static readonly PAGE = 100;
 
   constructor() {
@@ -247,9 +249,22 @@ export class DbPanel {
   /** table 瀏覽模式：LIMIT/OFFSET 分頁，SQL 欄同步顯示目前查詢。 */
   private async browse(): Promise<void> {
     if (!this.browseTable) return;
+    // 抓主鍵（供格點編輯組 WHERE）；抓不到就唯讀
+    if (this.browseOffset === 0) {
+      try {
+        this.pkCols = await invoke<string[]>("db_primary_keys", { database: this.dbParam(), table: this.browseTable });
+      } catch {
+        this.pkCols = [];
+      }
+    }
     const sql = `SELECT * FROM ${this.quoteIdent(this.browseTable)} LIMIT ${DbPanel.PAGE} OFFSET ${this.browseOffset}`;
     this.sqlInput.value = sql;
     await this.exec(sql);
+  }
+
+  /** 傳給後端的 database 參數：只有 MySQL 需要（USE 切庫）。 */
+  private dbParam(): string {
+    return this.currentEngine === "mysql" ? this.selectedDatabase : "";
   }
 
   private async exec(sql: string): Promise<void> {
@@ -300,10 +315,15 @@ export class DbPanel {
       this.resultEl.append(note);
       return;
     }
+    // 編輯條件：正在瀏覽某表、且主鍵欄位都出現在結果欄位中
+    const pkIndices = this.pkCols.map((c) => res.columns.indexOf(c));
+    const editable = this.browseTable !== null && this.pkCols.length > 0 && pkIndices.every((i) => i >= 0);
+
     const table = document.createElement("table");
     table.className = "db-grid";
     const thead = document.createElement("thead");
     const hr = document.createElement("tr");
+    if (editable) hr.append(document.createElement("th")); // 刪除鈕欄
     for (const c of res.columns) {
       const th = document.createElement("th");
       th.textContent = c;
@@ -312,14 +332,7 @@ export class DbPanel {
     thead.append(hr);
     const tbody = document.createElement("tbody");
     for (const row of res.rows) {
-      const tr = document.createElement("tr");
-      for (const cell of row) {
-        const td = document.createElement("td");
-        td.textContent = cell;
-        td.title = cell;
-        tr.append(td);
-      }
-      tbody.append(tr);
+      tbody.append(this.dataRow(res, row, editable, pkIndices));
     }
     table.append(thead, tbody);
     this.resultEl.append(table);
@@ -355,6 +368,155 @@ export class DbPanel {
     exportBtn.textContent = "匯出 CSV";
     exportBtn.addEventListener("click", () => void this.exportCsv());
     bar.append(exportBtn);
+    // 瀏覽且可編輯：提供「新增列」；無主鍵時提示唯讀
+    if (this.browseTable && this.pkCols.length > 0) {
+      const add = document.createElement("button");
+      add.textContent = "＋ 新增列";
+      add.addEventListener("click", () => this.startInsertRow(res));
+      bar.append(add);
+    } else if (this.browseTable) {
+      const ro = document.createElement("span");
+      ro.className = "db-note";
+      ro.textContent = "（此表無主鍵，格點唯讀）";
+      bar.append(ro);
+    }
     this.resultEl.append(bar);
+  }
+
+  /** 一列資料：可編輯時前置刪除鈕，儲存格雙擊改值。 */
+  private dataRow(res: QueryResult, row: string[], editable: boolean, pkIndices: number[]): HTMLElement {
+    const tr = document.createElement("tr");
+    if (editable) {
+      const act = document.createElement("td");
+      act.className = "db-row-act";
+      const del = document.createElement("button");
+      del.className = "db-row-del";
+      del.textContent = "✕";
+      del.title = "刪除此列";
+      del.addEventListener("click", () => void this.deleteRow(res, row, pkIndices));
+      act.append(del);
+      tr.append(act);
+    }
+    row.forEach((cell, ci) => {
+      const td = document.createElement("td");
+      td.textContent = cell;
+      td.title = cell;
+      if (editable) {
+        td.classList.add("db-editable");
+        td.addEventListener("dblclick", () => this.editCell(td, res, row, ci, pkIndices));
+      }
+      tr.append(td);
+    });
+    return tr;
+  }
+
+  /** 雙擊儲存格：換成輸入框，Enter/失焦提交、Esc 取消。 */
+  private editCell(td: HTMLElement, res: QueryResult, row: string[], ci: number, pkIndices: number[]): void {
+    if (td.querySelector("input")) return;
+    const original = row[ci] ?? "";
+    const input = document.createElement("input");
+    input.className = "db-cell-input";
+    input.value = original;
+    td.replaceChildren(input);
+    input.focus();
+    input.select();
+    let done = false;
+    const cancel = () => {
+      if (done) return;
+      done = true;
+      td.textContent = original;
+      td.title = original;
+    };
+    const commit = async () => {
+      if (done) return;
+      done = true;
+      const next = input.value;
+      if (next === original) {
+        td.textContent = original;
+        return;
+      }
+      try {
+        const affected = await invoke<number>("db_update_cell", {
+          database: this.dbParam(),
+          table: this.browseTable,
+          column: res.columns[ci],
+          value: next,
+          whereCols: this.pkCols,
+          whereVals: pkIndices.map((i) => row[i] ?? null),
+        });
+        row[ci] = next;
+        td.textContent = next;
+        td.title = next;
+        if (affected !== 1) toastInfo(`已更新（影響 ${affected} 列）`);
+      } catch (e) {
+        td.textContent = original;
+        toastError(`更新失敗：${e}`);
+      }
+    };
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); void commit(); }
+      else if (e.key === "Escape") { e.preventDefault(); cancel(); }
+    });
+    input.addEventListener("blur", () => void commit());
+  }
+
+  private async deleteRow(res: QueryResult, row: string[], pkIndices: number[]): Promise<void> {
+    const key = pkIndices.map((i) => `${res.columns[i]}=${row[i]}`).join(", ");
+    if (!confirm(`刪除此列（${key}）？`)) return;
+    try {
+      const affected = await invoke<number>("db_delete_row", {
+        database: this.dbParam(),
+        table: this.browseTable,
+        whereCols: this.pkCols,
+        whereVals: pkIndices.map((i) => row[i] ?? null),
+      });
+      toastInfo(`已刪除 ${affected} 列`);
+      await this.browse();
+    } catch (e) {
+      toastError(`刪除失敗：${e}`);
+    }
+  }
+
+  /** 在表尾插入一列輸入框，填完 ✓ 送出（空欄＝NULL，適合自增主鍵/預設值）。 */
+  private startInsertRow(res: QueryResult): void {
+    const tbody = this.resultEl.querySelector(".db-grid tbody");
+    if (!tbody) return;
+    const tr = document.createElement("tr");
+    tr.className = "db-insert-row";
+    const act = document.createElement("td");
+    act.className = "db-row-act";
+    const ok = document.createElement("button");
+    ok.className = "db-row-ok";
+    ok.textContent = "✓";
+    ok.title = "送出新列";
+    act.append(ok);
+    tr.append(act);
+    const inputs: HTMLInputElement[] = [];
+    for (const c of res.columns) {
+      const td = document.createElement("td");
+      const input = document.createElement("input");
+      input.className = "db-cell-input";
+      input.placeholder = c;
+      inputs.push(input);
+      td.append(input);
+      tr.append(td);
+    }
+    tbody.append(tr);
+    inputs[0]?.focus();
+    ok.addEventListener("click", async () => {
+      try {
+        const affected = await invoke<number>("db_insert_row", {
+          database: this.dbParam(),
+          table: this.browseTable,
+          columns: res.columns,
+          // 空字串視為 NULL（自增/預設欄免填）
+          values: inputs.map((i) => (i.value === "" ? null : i.value)),
+        });
+        toastInfo(`已新增 ${affected} 列`);
+        await this.browse();
+      } catch (e) {
+        toastError(`新增失敗：${e}`);
+      }
+    });
   }
 }

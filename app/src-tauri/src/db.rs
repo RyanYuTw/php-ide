@@ -283,6 +283,183 @@ fn mysql_value_to_string(v: mysql::Value) -> String {
     }
 }
 
+// ── 列編輯（結果格點雙擊改值 / 新增 / 刪除）────────────
+#[derive(Clone, Copy, PartialEq)]
+enum Eng {
+    Mysql,
+    Pg,
+    Sqlite,
+}
+
+fn engine_of(c: &DbConn) -> Eng {
+    match c {
+        DbConn::MySql(_) => Eng::Mysql,
+        DbConn::Postgres(_) => Eng::Pg,
+        DbConn::Sqlite(_) => Eng::Sqlite,
+    }
+}
+
+/// 識別字加引號：Postgres 雙引號，MySQL/SQLite 反引號。
+fn qi(e: Eng, name: &str) -> String {
+    if e == Eng::Pg {
+        format!("\"{}\"", name.replace('"', "\"\""))
+    } else {
+        format!("`{}`", name.replace('`', "``"))
+    }
+}
+
+/// 字串字面值：單引號成對跳脫；MySQL 預設反斜線也是跳脫字元，額外加倍。
+fn lit(e: Eng, v: &Option<String>) -> String {
+    match v {
+        None => "NULL".into(),
+        Some(s) => {
+            let mut t = s.clone();
+            if e == Eng::Mysql {
+                t = t.replace('\\', "\\\\");
+            }
+            t = t.replace('\'', "''");
+            format!("'{t}'")
+        }
+    }
+}
+
+fn build_where(e: Eng, cols: &[String], vals: &[Option<String>]) -> Result<String, String> {
+    if cols.is_empty() {
+        return Err("缺少可定位資料列的鍵（此表無主鍵，無法安全編輯）".into());
+    }
+    if cols.len() != vals.len() {
+        return Err("WHERE 欄位與值數量不符".into());
+    }
+    Ok(cols
+        .iter()
+        .zip(vals)
+        .map(|(c, v)| match v {
+            None => format!("{} IS NULL", qi(e, c)),
+            Some(_) => format!("{} = {}", qi(e, c), lit(e, v)),
+        })
+        .collect::<Vec<_>>()
+        .join(" AND "))
+}
+
+/// 改動語句共用執行路徑（重用各引擎的 query 函式，只取受影響列數）。
+fn run_write(conn: &mut DbConn, database: &str, sql: &str) -> Result<u64, String> {
+    match conn {
+        DbConn::MySql(pool) => {
+            let mut c = pool.get_conn().map_err(|e| e.to_string())?;
+            if !database.is_empty() {
+                c.query_drop(format!("USE {}", quote_ident(database)))
+                    .map_err(|e| e.to_string())?;
+            }
+            mysql_query(&mut c, sql).map(|r| r.affected)
+        }
+        DbConn::Postgres(client) => pg_query(client, sql).map(|r| r.affected),
+        DbConn::Sqlite(conn) => sqlite_query(conn, sql).map(|r| r.affected),
+    }
+}
+
+/// 表的主鍵欄位（前端編輯時用來組 WHERE，抓不到就回空清單）。
+#[tauri::command]
+pub fn db_primary_keys(
+    state: tauri::State<'_, DbState>,
+    database: String,
+    table: String,
+) -> Result<Vec<String>, String> {
+    let mut guard = state.0.lock().unwrap();
+    match &mut guard.as_mut().ok_or("尚未連線資料庫")?.conn {
+        DbConn::MySql(pool) => {
+            let mut conn = pool.get_conn().map_err(|e| e.to_string())?;
+            if !database.is_empty() {
+                conn.query_drop(format!("USE {}", quote_ident(&database)))
+                    .map_err(|e| e.to_string())?;
+            }
+            let rows: Vec<mysql::Row> = conn
+                .query(format!("SHOW KEYS FROM {} WHERE Key_name = 'PRIMARY'", quote_ident(&table)))
+                .map_err(|e| e.to_string())?;
+            Ok(rows.iter().filter_map(|r| r.get::<String, _>("Column_name")).collect())
+        }
+        DbConn::Postgres(client) => {
+            let sql = format!(
+                "SELECT a.attname FROM pg_index i \
+                 JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+                 WHERE i.indrelid = {}::regclass AND i.indisprimary ORDER BY a.attnum",
+                lit(Eng::Pg, &Some(table.clone()))
+            );
+            pg_strings(client, &sql)
+        }
+        DbConn::Sqlite(conn) => {
+            let mut stmt = conn
+                .prepare(&format!("PRAGMA table_info({})", qi(Eng::Sqlite, &table)))
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((row.get::<_, i64>(5)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            Ok(rows.into_iter().filter(|(pk, _)| *pk > 0).map(|(_, n)| n).collect())
+        }
+    }
+}
+
+/// 更新單一儲存格：`value` 為 None 表示設成 NULL；WHERE 由主鍵欄位組成。
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn db_update_cell(
+    state: tauri::State<'_, DbState>,
+    database: String,
+    table: String,
+    column: String,
+    value: Option<String>,
+    where_cols: Vec<String>,
+    where_vals: Vec<Option<String>>,
+) -> Result<u64, String> {
+    let mut guard = state.0.lock().unwrap();
+    let session = guard.as_mut().ok_or("尚未連線資料庫")?;
+    let e = engine_of(&session.conn);
+    let cond = build_where(e, &where_cols, &where_vals)?;
+    let sql = format!("UPDATE {} SET {} = {} WHERE {cond}", qi(e, &table), qi(e, &column), lit(e, &value));
+    run_write(&mut session.conn, &database, &sql)
+}
+
+/// 刪除一列（WHERE 由主鍵欄位組成）。
+#[tauri::command]
+pub fn db_delete_row(
+    state: tauri::State<'_, DbState>,
+    database: String,
+    table: String,
+    where_cols: Vec<String>,
+    where_vals: Vec<Option<String>>,
+) -> Result<u64, String> {
+    let mut guard = state.0.lock().unwrap();
+    let session = guard.as_mut().ok_or("尚未連線資料庫")?;
+    let e = engine_of(&session.conn);
+    let cond = build_where(e, &where_cols, &where_vals)?;
+    let sql = format!("DELETE FROM {} WHERE {cond}", qi(e, &table));
+    run_write(&mut session.conn, &database, &sql)
+}
+
+/// 新增一列：columns/values 逐一對應，值為 None 寫入 NULL。
+#[tauri::command]
+pub fn db_insert_row(
+    state: tauri::State<'_, DbState>,
+    database: String,
+    table: String,
+    columns: Vec<String>,
+    values: Vec<Option<String>>,
+) -> Result<u64, String> {
+    if columns.is_empty() || columns.len() != values.len() {
+        return Err("欄位與值數量不符".into());
+    }
+    let mut guard = state.0.lock().unwrap();
+    let session = guard.as_mut().ok_or("尚未連線資料庫")?;
+    let e = engine_of(&session.conn);
+    let cols = columns.iter().map(|c| qi(e, c)).collect::<Vec<_>>().join(", ");
+    let vals = values.iter().map(|v| lit(e, v)).collect::<Vec<_>>().join(", ");
+    let sql = format!("INSERT INTO {} ({cols}) VALUES ({vals})", qi(e, &table));
+    run_write(&mut session.conn, &database, &sql)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,5 +501,52 @@ mod tests {
         assert_eq!(sqlite_value_to_string(Value::Null), "NULL");
         assert_eq!(sqlite_value_to_string(Value::Integer(42)), "42");
         assert_eq!(sqlite_value_to_string(Value::Text("hi".into())), "hi");
+    }
+
+    #[test]
+    fn literal_escaping_per_engine() {
+        assert_eq!(lit(Eng::Sqlite, &None), "NULL");
+        assert_eq!(lit(Eng::Sqlite, &Some("it's".into())), "'it''s'");
+        // Postgres 反斜線是字面（standard_conforming_strings）
+        assert_eq!(lit(Eng::Pg, &Some("a\\b".into())), "'a\\b'");
+        // MySQL 反斜線需加倍
+        assert_eq!(lit(Eng::Mysql, &Some("a\\b".into())), "'a\\\\b'");
+        assert_eq!(qi(Eng::Pg, "col"), "\"col\"");
+        assert_eq!(qi(Eng::Mysql, "col"), "`col`");
+    }
+
+    #[test]
+    fn where_clause_handles_null_and_arity() {
+        let c = build_where(Eng::Sqlite, &["id".into(), "name".into()], &[Some("1".into()), None]).unwrap();
+        assert_eq!(c, "`id` = '1' AND `name` IS NULL");
+        assert!(build_where(Eng::Sqlite, &[], &[]).is_err()); // 無鍵
+        assert!(build_where(Eng::Sqlite, &["id".into()], &[]).is_err()); // 數量不符
+    }
+
+    #[test]
+    fn sqlite_update_delete_insert_roundtrip() {
+        let mut conn = DbConn::Sqlite(rusqlite::Connection::open_in_memory().unwrap());
+        if let DbConn::Sqlite(c) = &conn {
+            c.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)").unwrap();
+        }
+        // insert
+        let e = engine_of(&conn);
+        let sql = format!(
+            "INSERT INTO {} ({}, {}) VALUES ({}, {})",
+            qi(e, "t"), qi(e, "id"), qi(e, "name"),
+            lit(e, &Some("1".into())), lit(e, &Some("a".into())),
+        );
+        assert_eq!(run_write(&mut conn, "", &sql).unwrap(), 1);
+        // update by pk
+        let cond = build_where(e, &["id".into()], &[Some("1".into())]).unwrap();
+        let sql = format!("UPDATE {} SET {} = {} WHERE {cond}", qi(e, "t"), qi(e, "name"), lit(e, &Some("b".into())));
+        assert_eq!(run_write(&mut conn, "", &sql).unwrap(), 1);
+        if let DbConn::Sqlite(c) = &conn {
+            let got = sqlite_query(c, "SELECT name FROM t WHERE id = 1").unwrap();
+            assert_eq!(got.rows, vec![vec!["b".to_string()]]);
+        }
+        // delete
+        let sql = format!("DELETE FROM {} WHERE {cond}", qi(e, "t"));
+        assert_eq!(run_write(&mut conn, "", &sql).unwrap(), 1);
     }
 }

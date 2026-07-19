@@ -3,7 +3,9 @@
 // 存檔自動上傳、檔案樹右鍵手動上傳/下載；傳輸統一排隊，
 // 避免多個 sftp 同時搶建 ControlMaster 連線。
 import { invoke } from "@tauri-apps/api/core";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
+import { confirmDialog, promptDialog } from "./dialog";
 import { toastError, toastInfo } from "./toast";
 
 interface SftpConfig {
@@ -15,10 +17,19 @@ interface SftpConfig {
   uploadOnSave: boolean;
 }
 
+interface RemoteEntry {
+  name: string;
+  is_dir: boolean;
+  size: number;
+}
+
 export class Sftp {
   private root = "";
   private cfg: SftpConfig | null = null;
   private queue: Promise<unknown> = Promise.resolve();
+
+  /** 遠端瀏覽下載覆蓋本地後通知（main.ts 接上分頁重載）。 */
+  onLocalChanged?: (local: string) => void;
 
   setRoot(root: string): void {
     this.root = root;
@@ -103,6 +114,163 @@ export class Sftp {
       } catch (e) {
         toastError(`SFTP 下載失敗：${e}`);
         return false;
+      }
+    });
+  }
+
+  /** 遠端路徑 → 本地路徑（遠端根目錄底下才對應得到；否則落到專案根下同名）。 */
+  private localForRemote(remote: string): string {
+    const base = this.cfg?.remoteRoot.replace(/\/+$/, "") ?? "";
+    if (remote === base) return this.root;
+    if (remote.startsWith(`${base}/`)) return `${this.root}/${remote.slice(base.length + 1)}`;
+    return `${this.root}/${remote.split("/").pop()}`;
+  }
+
+  /** 遠端目錄瀏覽器 overlay：進出目錄、下載檔案、上傳檔案、新建目錄。 */
+  openBrowser(): void {
+    if (!this.configured) {
+      toastError("尚未設定 SFTP（Command Palette → SFTP 部署設定）");
+      return;
+    }
+    const cfg = this.cfg!;
+    const base = cfg.remoteRoot.replace(/\/+$/, "");
+    let cwd = base;
+
+    const overlay = document.createElement("div");
+    overlay.id = "sftp-browser";
+    overlay.className = "sftp-browser-overlay";
+    const box = document.createElement("div");
+    box.className = "sftp-browser-box";
+    const header = document.createElement("div");
+    header.className = "sftp-browser-header";
+    const pathEl = document.createElement("span");
+    pathEl.className = "sftp-browser-path";
+    const spacer = document.createElement("span");
+    spacer.style.flex = "1";
+    const mkBtn = (label: string, title: string, fn: () => void) => {
+      const b = document.createElement("button");
+      b.className = "sftp-browser-btn";
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener("click", fn);
+      return b;
+    };
+    const list = document.createElement("div");
+    list.className = "sftp-browser-list";
+
+    const close = () => overlay.remove();
+    const load = async (dir: string) => {
+      cwd = dir;
+      pathEl.textContent = dir;
+      list.replaceChildren();
+      list.append(this.browserNote("讀取中…"));
+      let entries: RemoteEntry[] = [];
+      try {
+        entries = await invoke<RemoteEntry[]>("sftp_list", { ...this.conn(cfg), dir });
+      } catch (e) {
+        list.replaceChildren(this.browserNote(`讀取失敗：${e}`));
+        return;
+      }
+      list.replaceChildren();
+      // 上層目錄（不超過遠端根）
+      if (dir !== base && dir !== "/") {
+        const up = this.browserRow("📁 ..", true);
+        up.addEventListener("click", () => void load(dir.slice(0, dir.lastIndexOf("/")) || "/"));
+        list.append(up);
+      }
+      if (entries.length === 0) list.append(this.browserNote("（空目錄）"));
+      for (const e of entries) {
+        const row = this.browserRow(`${e.is_dir ? "📁" : "📄"} ${e.name}`, e.is_dir);
+        const remote = `${dir}/${e.name}`;
+        if (e.is_dir) {
+          row.addEventListener("click", () => void load(remote));
+        } else {
+          const size = document.createElement("span");
+          size.className = "sftp-browser-size";
+          size.textContent = `${e.size}`;
+          row.append(size);
+          row.addEventListener("click", () => void this.browserDownload(cfg, remote));
+        }
+        list.append(row);
+      }
+    };
+
+    header.append(
+      pathEl,
+      spacer,
+      mkBtn("↻", "重新整理", () => void load(cwd)),
+      mkBtn("＋目錄", "在此新建目錄", () => void this.browserMkdir(cfg, cwd, () => void load(cwd))),
+      mkBtn("⬆ 上傳", "上傳本地檔案到此目錄", () => void this.browserUpload(cfg, cwd, () => void load(cwd))),
+      mkBtn("✕", "關閉", close),
+    );
+    box.append(header, list);
+    overlay.append(box);
+    overlay.addEventListener("mousedown", (e) => {
+      if (e.target === overlay) close();
+    });
+    document.addEventListener("keydown", function esc(e) {
+      if (e.key === "Escape") { close(); document.removeEventListener("keydown", esc); }
+    });
+    document.body.append(overlay);
+    void load(base);
+  }
+
+  private browserNote(text: string): HTMLElement {
+    const el = document.createElement("div");
+    el.className = "sftp-browser-note";
+    el.textContent = text;
+    return el;
+  }
+
+  private browserRow(label: string, isDir: boolean): HTMLElement {
+    const row = document.createElement("div");
+    row.className = "sftp-browser-row" + (isDir ? " dir" : "");
+    const name = document.createElement("span");
+    name.className = "sftp-browser-name";
+    name.textContent = label;
+    row.append(name);
+    return row;
+  }
+
+  private async browserDownload(cfg: SftpConfig, remote: string): Promise<void> {
+    const local = this.localForRemote(remote);
+    if (!(await confirmDialog(`下載 ${remote} → ${local}（覆蓋本地）？`, { ok: "下載" }))) return;
+    await this.enqueue(async () => {
+      try {
+        await invoke("sftp_download", { ...this.conn(cfg), remote, local });
+        toastInfo(`已下載 ${remote.split("/").pop()}`);
+        this.onLocalChanged?.(local);
+      } catch (e) {
+        toastError(`下載失敗：${e}`);
+      }
+    });
+  }
+
+  private async browserUpload(cfg: SftpConfig, dir: string, done: () => void): Promise<void> {
+    const file = await openDialog({ directory: false, title: "選擇要上傳的本地檔案" });
+    if (typeof file !== "string") return;
+    const remote = `${dir}/${file.split("/").pop()}`;
+    await this.enqueue(async () => {
+      try {
+        await invoke("sftp_upload", { ...this.conn(cfg), items: [{ local: file, remote }] });
+        toastInfo(`已上傳 ${file.split("/").pop()}`);
+        done();
+      } catch (e) {
+        toastError(`上傳失敗：${e}`);
+      }
+    });
+  }
+
+  private async browserMkdir(cfg: SftpConfig, dir: string, done: () => void): Promise<void> {
+    const name = await promptDialog("新目錄名稱");
+    if (!name) return;
+    await this.enqueue(async () => {
+      try {
+        await invoke("sftp_mkdir", { ...this.conn(cfg), dir: `${dir}/${name}` });
+        toastInfo(`已建立 ${name}`);
+        done();
+      } catch (e) {
+        toastError(`建立目錄失敗：${e}`);
       }
     });
   }

@@ -8,6 +8,7 @@ mod history;
 mod laravel;
 mod lsp;
 mod http;
+mod phpcs;
 mod phpstan;
 mod phpunit;
 mod plugins;
@@ -604,6 +605,9 @@ fn main() {
             fmt::csfixer_format,
             laravel::laravel_scan,
             phpstan::phpstan_analyze,
+            phpcs::phpcs_analyze,
+            phpcs::phpcbf_fix,
+            phpcs::rector_preview,
             http::http_request,
             todo_scan,
             read_file,
@@ -627,6 +631,10 @@ fn main() {
             db::db_disconnect,
             db::db_tables,
             db::db_query,
+            db::db_primary_keys,
+            db::db_update_cell,
+            db::db_delete_row,
+            db::db_insert_row,
             history::history_snapshot,
             history::history_list,
             history::history_read,
@@ -641,6 +649,7 @@ fn main() {
             git::git_log_file,
             git::git_show_commit_file,
             git::git_log_repo,
+            git::git_log_graph,
             git::git_show_commit,
             git::git_diff_files,
             git::git_hunk_details,
@@ -658,6 +667,10 @@ fn main() {
             git::git_commit,
             git::git_last_commit_message,
             git::git_apply_cached,
+            git::git_tags,
+            git::git_tag_create,
+            git::git_tag_delete,
+            git::git_cherry_pick,
             plugins::plugin_catalog,
             plugins::plugin_installed,
             plugins::plugin_install,
@@ -671,6 +684,8 @@ fn main() {
             sftp::sftp_test,
             sftp::sftp_upload,
             sftp::sftp_download,
+            sftp::sftp_list,
+            sftp::sftp_mkdir,
             sidecar::claude_start,
             sidecar::claude_send,
             phpunit::phpunit_run,

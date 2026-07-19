@@ -270,6 +270,51 @@ pub fn git_log_repo(root: String) -> Result<Vec<LogEntry>, String> {
         .collect())
 }
 
+#[derive(Serialize, Debug)]
+pub struct GraphRow {
+    pub graph: String,   // 該列的分支軌道字元（* | \ / _ 等）
+    pub hash: String,    // 空字串＝純連接線列（不可點）
+    pub refs: String,    // 分支/標籤裝飾（%d，如 "(HEAD -> main, tag: v1)"）
+    pub author: String,
+    pub date: String,
+    pub subject: String,
+}
+
+/// 全 repo（含所有分支）圖形化提交歷史，最多 300 筆。
+/// `--graph` 在每列前輸出分支軌道；用 NUL 分隔軌道字元與 commit 中繼資料，
+/// 沒有 NUL 的列就是純連接線（合併/分岔）。
+#[tauri::command]
+pub fn git_log_graph(root: String) -> Result<Vec<GraphRow>, String> {
+    let out = git(&root, &[
+        "log", "--graph", "--all", "-300", "--date=short",
+        "--pretty=format:%x00%h%x1f%d%x1f%an%x1f%ad%x1f%s",
+    ])?;
+    Ok(out
+        .lines()
+        .map(|line| match line.split_once('\0') {
+            Some((graph, meta)) => {
+                let mut f = meta.split('\u{1f}');
+                GraphRow {
+                    graph: graph.trim_end().to_string(),
+                    hash: f.next().unwrap_or("").to_string(),
+                    refs: f.next().unwrap_or("").trim().to_string(),
+                    author: f.next().unwrap_or("").to_string(),
+                    date: f.next().unwrap_or("").to_string(),
+                    subject: f.next().unwrap_or("").to_string(),
+                }
+            }
+            None => GraphRow {
+                graph: line.trim_end().to_string(),
+                hash: String::new(),
+                refs: String::new(),
+                author: String::new(),
+                date: String::new(),
+                subject: String::new(),
+            },
+        })
+        .collect())
+}
+
 /// 某次 commit 的完整 diff（含變更檔案統計）。
 #[tauri::command]
 pub fn git_show_commit(root: String, hash: String) -> Result<String, String> {
@@ -460,6 +505,88 @@ fn parse_range(s: &str) -> (u32, u32) {
         Some((a, b)) => (a.parse().unwrap_or(0), b.parse().unwrap_or(0)),
         None => (s.parse().unwrap_or(0), 1),
     }
+}
+
+// ── Tag / Cherry-pick ───────────────────────────────
+#[derive(Serialize, Debug)]
+pub struct TagEntry {
+    pub name: String,
+    pub subject: String, // annotated tag 的訊息首行；lightweight tag 為所指 commit 的 subject
+}
+
+/// 拒絕 `-` 開頭（防當成 git 旗標）與空白/控制字元（ref 名稱不允許）。
+fn valid_ref_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.chars().any(|c| c.is_whitespace() || c.is_control() || c == '~' || c == '^' || c == ':')
+}
+
+/// 全 repo 標籤清單（依建立時間新到舊）。
+#[tauri::command]
+pub fn git_tags(root: String) -> Result<Vec<TagEntry>, String> {
+    let out = git(&root, &[
+        "tag", "--sort=-creatordate",
+        "--format=%(refname:short)%09%(contents:subject)",
+    ])?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.splitn(2, '\t');
+            let name = f.next()?.to_string();
+            if name.is_empty() {
+                return None;
+            }
+            Some(TagEntry { name, subject: f.next().unwrap_or("").to_string() })
+        })
+        .collect())
+}
+
+/// 建立標籤：有訊息則建 annotated（-a -m），否則建 lightweight；target 空則指向 HEAD。
+#[tauri::command]
+pub fn git_tag_create(
+    root: String,
+    name: String,
+    message: Option<String>,
+    target: Option<String>,
+) -> Result<(), String> {
+    if !valid_ref_name(&name) {
+        return Err("標籤名稱不合法".into());
+    }
+    let target = target.filter(|t| !t.trim().is_empty());
+    if let Some(t) = &target {
+        if t.starts_with('-') {
+            return Err("目標 commit 不合法".into());
+        }
+    }
+    let msg = message.filter(|m| !m.trim().is_empty());
+    let mut args: Vec<&str> = vec!["tag"];
+    if let Some(m) = &msg {
+        args.extend(["-a", &name, "-m", m]);
+    } else {
+        args.push(&name);
+    }
+    if let Some(t) = &target {
+        args.push(t);
+    }
+    git(&root, &args).map(|_| ())
+}
+
+/// 刪除標籤。
+#[tauri::command]
+pub fn git_tag_delete(root: String, name: String) -> Result<(), String> {
+    if !valid_ref_name(&name) {
+        return Err("標籤名稱不合法".into());
+    }
+    git(&root, &["tag", "-d", &name]).map(|_| ())
+}
+
+/// Cherry-pick 指定 commit；衝突時 git 回非零，錯誤訊息帶回前端提示手動處理。
+#[tauri::command]
+pub fn git_cherry_pick(root: String, hash: String) -> Result<String, String> {
+    if hash.is_empty() || hash.starts_with('-') {
+        return Err("commit hash 不合法".into());
+    }
+    git(&root, &["cherry-pick", &hash]).map(|s| s.trim().to_string())
 }
 
 #[cfg(test)]
@@ -714,6 +841,51 @@ mod tests {
         git_stash_push(root.clone(), None).unwrap();
         git_stash_drop(root.clone(), 0).unwrap();
         assert!(git_stash_list(root.clone()).unwrap().is_empty());
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn tag_create_list_delete_and_cherry_pick() {
+        let dir = std::env::temp_dir().join(format!("git-tag-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        for args in [
+            vec!["init", "-q", "-b", "main"],
+            vec!["config", "user.email", "t@t"],
+            vec!["config", "user.name", "t"],
+        ] {
+            git(&root, &args).unwrap();
+        }
+        std::fs::write(dir.join("f.txt"), "a\n").unwrap();
+        git(&root, &["add", "-A"]).unwrap();
+        git(&root, &["commit", "-qm", "init"]).unwrap();
+
+        // annotated + lightweight tag
+        git_tag_create(root.clone(), "v1.0".into(), Some("首發".into()), None).unwrap();
+        git_tag_create(root.clone(), "nightly".into(), None, None).unwrap();
+        let tags = git_tags(root.clone()).unwrap();
+        assert_eq!(tags.len(), 2, "{tags:?}");
+        let v1 = tags.iter().find(|t| t.name == "v1.0").unwrap();
+        assert_eq!(v1.subject, "首發");
+
+        // 非法名稱與旗標走私一律拒
+        assert!(git_tag_create(root.clone(), "-x".into(), None, None).is_err());
+        assert!(git_tag_create(root.clone(), "bad name".into(), None, None).is_err());
+
+        git_tag_delete(root.clone(), "nightly".into()).unwrap();
+        assert_eq!(git_tags(root.clone()).unwrap().len(), 1);
+
+        // 在分支上做一個 commit，cherry-pick 回 main
+        git_checkout(root.clone(), "feature".into(), true).unwrap();
+        std::fs::write(dir.join("g.txt"), "x\n").unwrap();
+        git(&root, &["add", "-A"]).unwrap();
+        git(&root, &["commit", "-qm", "add g"]).unwrap();
+        let hash = git(&root, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        git_checkout(root.clone(), "main".into(), false).unwrap();
+        assert!(!dir.join("g.txt").exists());
+        git_cherry_pick(root.clone(), hash).unwrap();
+        assert!(dir.join("g.txt").exists());
 
         std::fs::remove_dir_all(&dir).ok();
     }

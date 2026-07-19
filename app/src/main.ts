@@ -54,7 +54,7 @@ import "./style.css";
 const lsp = new LspClient();
 const editor = new Editor(lsp);
 const tree = new FileTree(
-  (path) => void editor.open(path),
+  (path, opts) => void editor.open(path, undefined, opts),
   // 刪除或改名後，關掉該路徑（或其下）已開的分頁
   (path) => editor.closeWhere((p) => p === path || p.startsWith(`${path}/`))
 );
@@ -134,6 +134,8 @@ window.addEventListener("keydown", (e) => {
   }
 });
 const sftp = new Sftp();
+// 遠端瀏覽下載覆蓋本地後，重載未編輯的分頁
+sftp.onLocalChanged = () => void editor.reloadCleanTabs();
 // 檔案樹目錄右鍵「新增 PHP 類別…」：PSR-4 預填 namespace
 tree.extraDirActions = (dir) => [
   {
@@ -264,6 +266,7 @@ new CommandPalette((): Command[] => [
   { label: "SFTP 部署設定…", run: () => sftp.openSettings() },
   ...(sftp.configured
     ? [
+        { label: "SFTP 遠端瀏覽…", run: () => sftp.openBrowser() },
         {
           label: "SFTP 上傳目前檔案",
           run: () => {

@@ -539,6 +539,7 @@ body.phpunit #phpunit-toggle.activity-btn,
 .tab .close { opacity: 0.5; padding: 0 2px; }
 .tab .close:hover { opacity: 1; }
 .tab .dirty { color: var(--accent); }
+.tab .preview { font-style: italic; }
 .tab .pin { font-size: 12px; opacity: 0.7; }
 .group-content {
   flex: 1;
@@ -1781,7 +1782,8 @@ body.tool-git #git-panel { display: flex; }
 #git-branch:hover { color: var(--accent); }
 #git-sync { color: var(--fg-dim); font-size: 11px; margin-left: 6px; }
 #git-branch-menu,
-#git-stash-menu {
+#git-stash-menu,
+#git-tag-menu {
   position: fixed;
   z-index: 300;
   display: none;
@@ -1795,8 +1797,10 @@ body.tool-git #git-panel { display: flex; }
   padding: 4px 0;
 }
 #git-branch-menu.show,
-#git-stash-menu.show { display: block; }
-#git-stash-menu { min-width: 260px; }
+#git-stash-menu.show,
+#git-tag-menu.show { display: block; }
+#git-stash-menu,
+#git-tag-menu { min-width: 260px; }
 .git-stash-row { display: flex; align-items: center; gap: 4px; }
 .git-stash-row .git-menu-item { flex: 1; overflow: hidden; text-overflow: ellipsis; }
 .git-stash-date { color: var(--fg-dim); font-size: 10px; margin-left: 6px; }
@@ -1818,6 +1822,15 @@ body.tool-git #git-panel { display: flex; }
 .git-menu-new { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 8px; }
 .git-log-row { cursor: pointer; }
 .git-log-row:hover { background: var(--accent); color: #fff; }
+.git-graph-row { white-space: pre; }
+.git-graph-rail { color: #e5c07b; }
+.git-graph-hash { color: #61afef; }
+.git-graph-refs { color: #98c379; font-weight: 500; }
+.git-graph-meta { color: var(--fg-dim); font-size: 11px; }
+.git-graph-row.git-log-row:hover .git-graph-rail,
+.git-graph-row.git-log-row:hover .git-graph-hash,
+.git-graph-row.git-log-row:hover .git-graph-refs,
+.git-graph-row.git-log-row:hover .git-graph-meta { color: #fff; }
 .git-back-btn {
   background: none;
   border: none;
@@ -1947,6 +1960,145 @@ body.tool-git #git-panel { display: flex; }
   overflow: hidden;
 }
 #diffview.show { display: flex; }
+
+/* ── SFTP 遠端瀏覽器 overlay ─────────────────────────── */
+.sftp-browser-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  background: rgba(0, 0, 0, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.sftp-browser-box {
+  width: min(680px, 86vw);
+  height: min(70vh, 640px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+.sftp-browser-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.sftp-browser-path {
+  font-family: var(--editor-font-family, monospace);
+  font-size: 12px;
+  color: var(--fg-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sftp-browser-btn {
+  flex: none;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--fg);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 3px 8px;
+}
+.sftp-browser-btn:hover { border-color: var(--accent); }
+.sftp-browser-list { flex: 1; overflow: auto; padding: 4px 0; }
+.sftp-browser-row {
+  display: flex;
+  align-items: center;
+  padding: 4px 12px;
+  cursor: pointer;
+  font-size: 13px;
+}
+.sftp-browser-row:hover { background: var(--bg-hover); }
+.sftp-browser-row.dir { color: var(--fg); }
+.sftp-browser-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sftp-browser-size { color: var(--fg-dim); font-size: 11px; margin-left: 8px; }
+.sftp-browser-note { padding: 8px 12px; color: var(--fg-dim); font-size: 12px; }
+
+/* ── 三方合併衝突檢視 ─────────────────────────────────── */
+.mergeview-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  background: rgba(0, 0, 0, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.mergeview-box {
+  width: min(1100px, 94vw);
+  height: min(80vh, 760px);
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+.mergeview-header {
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+.mergeview-close {
+  background: none;
+  border: none;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 14px;
+}
+.mergeview-close:hover { color: var(--fg); }
+.mergeview-body { flex: 1; overflow: auto; padding: 8px; }
+.mergeview-note { padding: 20px; text-align: center; color: var(--fg-dim); }
+.mergeview-conflict { border: 1px solid var(--border); border-radius: 6px; margin-bottom: 10px; overflow: hidden; }
+.mergeview-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  background: var(--bg);
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+.mergeview-btns { display: flex; gap: 4px; margin-left: auto; }
+.mergeview-btns button {
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--fg);
+  cursor: pointer;
+  font-size: 11px;
+  padding: 2px 8px;
+}
+.mergeview-btns button:hover { border-color: var(--accent); }
+.mergeview-cols { display: grid; grid-template-columns: 1fr 1fr; }
+.mergeview-cols.three { grid-template-columns: 1fr 1fr 1fr; }
+.mergeview-col { border-left: 1px solid var(--border); min-width: 0; }
+.mergeview-col:first-child { border-left: none; }
+.mergeview-col-h { padding: 3px 8px; font-size: 11px; color: var(--fg-dim); background: var(--bg); }
+.mergeview-col.ours .mergeview-col-h { color: #98c379; }
+.mergeview-col.theirs .mergeview-col-h { color: #61afef; }
+.mergeview-col-body {
+  margin: 0;
+  padding: 6px 8px;
+  font-family: var(--editor-font-family, monospace);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 300px;
+  overflow: auto;
+}
+
 #diffview-header {
   display: flex;
   align-items: center;
@@ -2181,6 +2333,30 @@ body.tool-db #db-panel { display: flex; }
 }
 .db-error { color: #db5c5c; padding: 6px 2px; white-space: pre-wrap; }
 .db-note { color: var(--fg-dim); padding: 4px 2px; }
+.db-grid td.db-editable { cursor: text; }
+.db-grid td.db-editable:hover { background: var(--bg-hover); }
+.db-grid td.db-row-act { text-align: center; padding: 0; }
+.db-row-del, .db-row-ok {
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 11px;
+  padding: 2px 6px;
+  color: var(--fg-dim);
+}
+.db-row-del:hover { color: #db5c5c; }
+.db-row-ok { color: var(--accent); }
+.db-insert-row td { background: var(--bg-hover); }
+.db-cell-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg);
+  border: 1px solid var(--accent);
+  border-radius: 2px;
+  color: var(--fg);
+  font: inherit;
+  padding: 1px 4px;
+}
 
 /* ── Composer 面板（清單樣式借用 todo-*）───────────────── */
 #composer-panel {
@@ -2261,6 +2437,32 @@ body.tool-problems #problems-panel { display: flex; }
 }
 .problems-install button:hover { border-color: var(--accent); }
 #problems-list { flex: 1; overflow: auto; font-size: 12px; padding-bottom: 6px; }
+.problems-sev { margin-right: 5px; font-size: 10px; }
+.problems-sev-error { color: #e06c75; }
+.problems-sev-warning { color: #e5c07b; }
+.problems-fix-btn {
+  flex: 0 0 auto;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--fg-dim);
+  cursor: pointer;
+  font-size: 10px;
+  padding: 1px 6px;
+  margin-left: 4px;
+}
+.problems-fix-btn:hover { border-color: var(--accent); color: var(--fg); }
+.rector-diff {
+  margin: 6px 10px;
+  padding: 8px;
+  font-family: var(--editor-font-family, monospace);
+  font-size: 11px;
+  white-space: pre;
+  overflow-x: auto;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
 
 /* ── TODO 面板 ───────────────── */
 #todo-panel {

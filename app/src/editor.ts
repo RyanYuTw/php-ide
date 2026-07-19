@@ -48,6 +48,7 @@ import { errorStripe } from "./errorstripe";
 import { confirmDialog, promptDialog } from "./dialog";
 import { docblockKeymap } from "./docblock";
 import { editorConfigFor } from "./editorconfig";
+import { emmetExtension } from "./emmet";
 import { inlineCompletion } from "./inline";
 import { cmKey, display } from "./keybindings";
 import { optimizeImports } from "./optimizeimports";
@@ -60,6 +61,7 @@ import { httpExtensions } from "./httpclient";
 import { laravelCompletionSource, laravelResolve } from "./laravel";
 import { liveTemplateSource } from "./livetemplates";
 import { mergeConflictExtension } from "./merge";
+import { hasConflicts, showMergeView } from "./mergeview";
 
 import { LspClient, pathToUri, uriToPath } from "./lsp/client";
 import {
@@ -87,6 +89,8 @@ interface Tab {
   group: Group;
   /** 釘選分頁：排在最左、不被「關閉其他／右側／全部」批次關閉（⌘W 直接關仍可） */
   pinned: boolean;
+  /** 預覽分頁：單擊檔案樹開啟，標籤斜體；再單擊別的檔會取代它，編輯或雙擊則轉為固定 */
+  preview: boolean;
   /** 對 HEAD 的行級變更（gutter 標記與「還原變更區塊」共用） */
   hunks: DiffHunk[];
   /** 開檔時偵測到 CRLF 行尾；存檔時還原（CodeMirror 內部一律 LF） */
@@ -585,7 +589,7 @@ export class Editor {
     return [...this.tabs.values()].some((t) => t.dirty);
   }
 
-  async open(path: string, target?: OpenTarget): Promise<void> {
+  async open(path: string, target?: OpenTarget, opts?: { preview?: boolean }): Promise<void> {
     // 圖片不進 CodeMirror 分頁，開預覽 overlay
     if (isImagePath(path)) {
       void showImageViewer(path);
@@ -594,11 +598,17 @@ export class Editor {
     this.recordNav(); // 跳轉前位置
     let tab = this.tabs.get(path);
     if (!tab) {
+      // 單擊檔案樹（preview）：先關掉目前的預覽分頁，讓新檔沿用同一個槽位
+      if (opts?.preview) this.replaceExistingPreview();
       const text = await invoke<string>("read_file", { path });
       tab = this.createTab(path, text);
+      tab.preview = !!opts?.preview;
       this.tabs.set(path, tab);
       if (this.lsp.ready && path.endsWith(".php")) this.lsp.didOpen(path, text);
       void this.refreshGitDiff(tab);
+    } else if (!opts?.preview && tab.preview) {
+      // 已開的預覽分頁被以固定方式再開（雙擊/導航）：轉為固定分頁
+      this.makePermanent(tab);
     }
     this.activate(tab);
     if (target) {
@@ -633,6 +643,21 @@ export class Editor {
 
   navForward(): void {
     void navHistory.forward((l) => this.gotoLoc(l));
+  }
+
+  // ── 預覽分頁（單擊檔案樹）────────────────────────────
+  /** 開新預覽分頁前，把作用組中既有的、非目前將開檔的預覽分頁關掉（一次只留一個）。 */
+  private replaceExistingPreview(): void {
+    const existing = this.focused.tabs.find((t) => t.preview);
+    if (existing) this.close(existing);
+  }
+
+  /** 預覽分頁轉固定：清旗標、重繪標籤（斜體移除）、存 session。 */
+  private makePermanent(tab: Tab): void {
+    if (!tab.preview) return;
+    tab.preview = false;
+    this.renderTabLabel(tab);
+    this.persistSession();
   }
 
   // ── Session 還原（每專案分頁佈局 + 游標）────────────
@@ -1093,6 +1118,7 @@ export class Editor {
       el: document.createElement("div"),
       group: this.focused,
       pinned: false,
+      preview: false,
       hunks: [],
       crlf: text.includes("\r\n"),
       indentComp: new Compartment(),
@@ -1153,10 +1179,13 @@ export class Editor {
       whitespaceComp.of(whitespaceExt(getSettings())),
       minimapComp.of(minimapExt(getSettings())),
       EditorView.updateListener.of((update) => {
-        if (update.docChanged && !tab.dirty) {
-          tab.dirty = true;
-          this.renderTabLabel(tab);
-          this.syncDirty();
+        if (update.docChanged) {
+          if (tab.preview) this.makePermanent(tab); // 開始編輯 → 預覽轉固定
+          if (!tab.dirty) {
+            tab.dirty = true;
+            this.renderTabLabel(tab);
+            this.syncDirty();
+          }
         }
         if (update.selectionSet || update.docChanged) {
           for (const fn of this.cursorListeners) fn(tab.path, tab.view);
@@ -1208,6 +1237,8 @@ export class Editor {
         : ext === "json" ? json()
         : null;
       if (lang) extensions.push(lang, autocompletion());
+      // Emmet：HTML/CSS 縮寫 Tab 展開（追蹤器自帶高優先 Tab keymap，蓋過 indentWithTab）
+      extensions.push(emmetExtension(ext));
       if (ext === "css" || ext === "scss" || ext === "less") extensions.push(colorSwatch());
       if (ext === "http" || ext === "rest") extensions.push(...httpExtensions());
     }
@@ -1237,6 +1268,8 @@ export class Editor {
         this.recordNav();
       }
     });
+    // 雙擊預覽分頁 → 轉為固定分頁（PhpStorm 慣例）
+    tab.el.addEventListener("dblclick", () => this.makePermanent(tab));
     tab.el.addEventListener("contextmenu", (e) => this.showTabMenu(tab, e));
     tab.group.tabs.push(tab);
     tab.group.tabsEl.appendChild(tab.el);
@@ -1255,7 +1288,7 @@ export class Editor {
     }
     const label = document.createElement("span");
     label.textContent = (tab.dirty ? "● " : "") + name;
-    if (tab.dirty) label.className = "dirty";
+    label.className = `${tab.dirty ? "dirty " : ""}${tab.preview ? "preview" : ""}`.trim();
     const close = document.createElement("span");
     close.className = "close";
     close.textContent = "✕";
@@ -1340,6 +1373,11 @@ export class Editor {
     }
     const noSel = view.state.selection.main.empty;
     const items: CtxItem[] = this.lspMenuItems(view);
+    // 檔案有合併衝突標記時，提供三方並排檢視
+    if (hasConflicts(view)) {
+      if (items.length) items.push({ separator: true });
+      items.push({ label: "合併衝突檢視（三方）", run: () => showMergeView(view) });
+    }
     if (items.length) items.push({ separator: true });
     items.push(
       { label: "剪下", shortcut: "⌘X", disabled: noSel, run: () => this.clipboardCut(view) },

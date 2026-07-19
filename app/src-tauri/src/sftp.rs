@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
 pub struct SftpItem {
@@ -233,9 +233,99 @@ pub fn sftp_download(
     Ok(())
 }
 
+#[derive(Serialize, Debug, PartialEq)]
+pub struct RemoteEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+/// 解析 sftp `ls -la` 的長格式輸出成項目清單（跳過 `sftp>` 回音與 `.`/`..`）。
+fn parse_ls(out: &str) -> Vec<RemoteEntry> {
+    let mut entries = Vec::new();
+    for line in out.lines() {
+        let line = line.trim_end();
+        if line.is_empty() || line.starts_with("sftp>") {
+            continue;
+        }
+        // 長格式：perms links owner group size month day time name
+        let first = line.chars().next().unwrap_or(' ');
+        if !matches!(first, 'd' | '-' | 'l') {
+            continue; // 非長格式列（如 ls 的多欄輸出或提示）跳過
+        }
+        // perms links owner group size month day time name…（空白可連續，用 split_whitespace 收斂）
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.len() < 9 {
+            continue;
+        }
+        let perms = fields[0];
+        let size: u64 = fields[4].parse().unwrap_or(0);
+        let name = fields[8..].join(" ");
+        // 符號連結顯示 `name -> target`，只取名稱部分
+        let name = name.split(" -> ").next().unwrap_or(&name).trim().to_string();
+        if name == "." || name == ".." || name.is_empty() {
+            continue;
+        }
+        let is_dir = perms.starts_with('d');
+        entries.push(RemoteEntry { name, is_dir, size });
+    }
+    // 目錄在前、名稱排序
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.cmp(&b.name)));
+    entries
+}
+
+/// 列出遠端目錄內容。
+#[tauri::command]
+pub fn sftp_list(
+    host: String,
+    port: u16,
+    user: String,
+    identity: String,
+    dir: String,
+) -> Result<Vec<RemoteEntry>, String> {
+    let batch = format!("ls -la {}\n", quoted(&dir)?);
+    let out = run_batch(&host, port, &user, &identity, &batch)?;
+    Ok(parse_ls(&out))
+}
+
+/// 在遠端建立目錄（逐層）。
+#[tauri::command]
+pub fn sftp_mkdir(
+    host: String,
+    port: u16,
+    user: String,
+    identity: String,
+    dir: String,
+) -> Result<(), String> {
+    let mut lines = Vec::new();
+    for d in ancestors(&dir) {
+        lines.push(format!("-mkdir {}", quoted(&d)?));
+    }
+    if lines.is_empty() {
+        return Err("目錄路徑不合法".into());
+    }
+    run_batch(&host, port, &user, &identity, &(lines.join("\n") + "\n"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_ls_long_format() {
+        let out = "sftp> ls -la \"/srv\"\n\
+            drwxr-xr-x    5 deploy deploy     4096 Jul 19 10:00 .\n\
+            drwxr-xr-x    3 root   root       4096 Jul 01 09:00 ..\n\
+            drwxr-xr-x    2 deploy deploy     4096 Jul 19 10:00 src\n\
+            -rw-r--r--    1 deploy deploy      128 Jul 19 10:01 index.php\n\
+            lrwxrwxrwx    1 deploy deploy       10 Jul 19 10:02 current -> releases/1\n";
+        let entries = parse_ls(out);
+        assert_eq!(entries.len(), 3, "{entries:?}");
+        assert_eq!(entries[0], RemoteEntry { name: "src".into(), is_dir: true, size: 4096 });
+        assert!(entries.iter().any(|e| e.name == "index.php" && !e.is_dir && e.size == 128));
+        assert!(entries.iter().any(|e| e.name == "current" && !e.is_dir));
+    }
 
     #[test]
     fn ancestors_builds_each_level() {

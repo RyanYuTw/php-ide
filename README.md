@@ -1,5 +1,7 @@
 # php-ide
 
+**中文** | [English](README.en.md)
+
 以 Rust 打造的 PHP IDE，目標覆蓋 PHP 開發者日常 80% 場景，並深度整合 Claude Code。
 
 ## 路線圖
@@ -24,6 +26,8 @@
 - **AI 聊天面板強化**（✅ 完成）— 編輯器脈絡附件（＋檔案＝@相對路徑、＋選取＝含行號 code fence，chip 可移除）、對話歷史清單（每專案保存 20 筆、標題取第一句、下拉切換 resume、清空）、回覆工具列（hover 整則複製、程式碼區塊「複製／插入游標處」）、權限審批第三鍵「一律允許此工具」（本次對話行程內不再詢問）、thinking 串流顯示（完成後收合、hover 展開）、送出後等待動畫、header 顯示 session 累計費用、輸入歷史 ↑/↓（每專案保存 50 筆）、Esc 中斷、訊息持久化（切換/接續對話重播畫面）、串流即時 Markdown 渲染、智慧捲動（上捲不打擾、「⬇ 最新」浮鈕）、工具卡片點擊展開完整參數、對話歷史單條刪除、輸入框自動長高
 - **診斷與測試可視化**（✅ 完成）— Error Stripe（編輯器右緣細條把 LSP/PHPStan 診斷依行號比例畫成標記，紅/黃/藍/灰對應嚴重度，點擊捲到該行）、PHPUnit 覆蓋率（工具列「覆蓋率」以 `--coverage-clover` 執行，需 Xdebug 或 pcov；gutter 綠＝已覆蓋、紅＝未覆蓋，toast 顯示整體覆蓋率%，可一鍵清除標記）
 - **核心工作流補齊**（✅ 完成）— 導航歷史（⌘⌥←/→ 回上一個／下一個位置：開檔、跳到定義、跳到行、切分頁都入歷史）、分頁 Session 還原（重開專案恢復上次分頁、分割群組、釘選與游標位置；已刪檔案自動略過）、拖檔進視窗（檔案直接開分頁、資料夾切換專案）、圖片預覽（png/jpg/svg/webp… 開 overlay 檢視，含尺寸與透明棋盤格）、Markdown 預覽（⌘⇧V 右半 overlay，編輯即時更新）、Git 逐 hunk 暫存（diff 檢視每個 @@ 區塊「暫存／取消暫存此區塊」，`git apply --cached`）、Commit Amend（勾選自動帶入上次訊息）
+- **編輯與品質工具補強**（✅ 完成）— 預覽分頁（單擊檔案樹以斜體預覽分頁開啟、再單擊別的檔會取代它，編輯或雙擊分頁／檔案轉為固定分頁）、Emmet（HTML/CSS/SCSS/LESS 縮寫如 `div.box>ul>li*3` 按 Tab 展開）、PHP_CodeSniffer（Problems 面板「phpcs」鈕，依 phpcs.xml 或退回 PSR12；嚴重度色點、可修正項一鍵 phpcbf 修正）、Rector（Problems 面板「Rector」dry-run 預覽 diff、「在終端機套用」執行 `rector process`）、Git 標籤（工具列 🏷 選單建立 annotated/lightweight 標籤、檢視、刪除）與 Cherry-pick（Commit 歷史點開 commit 一鍵 cherry-pick 到目前分支）
+- **資料庫與版本控制進階**（✅ 完成）— DB 列編輯（瀏覽表時雙擊儲存格改值、每列 ✕ 刪除、「＋ 新增列」；以主鍵組 WHERE，無主鍵則格點唯讀；空欄視為 NULL）、Git 分支圖形歷史（工具列 分支圖 鈕，`--graph --all` ASCII 軌道 + 分支/標籤裝飾上色，commit 列可點看 diff）、三方合併衝突檢視（有衝突標記的檔案右鍵「合併衝突檢視（三方）」，目前/base/傳入並排、逐區塊取用直接寫回編輯器）、SFTP 遠端瀏覽（Command Palette「SFTP 遠端瀏覽…」overlay：進出遠端目錄、下載檔案覆蓋本地、上傳本地檔案、新建目錄）
 - **SFTP 部署**（✅ 完成）— Command Palette「SFTP 部署設定…」每專案設定（主機/埠/使用者/私鑰/遠端根目錄；認證走系統 ssh 的 ~/.ssh/config、ssh-agent、金鑰，**不支援密碼欄位**，設定不含敏感資訊）、測試連線、存檔後自動上傳（設定內開關；ControlMaster/ControlPersist 重用連線，連續存檔不重新握手）、檔案樹右鍵「SFTP 上傳」「SFTP 下載（覆蓋本地）」與目錄「SFTP 上傳整個目錄」（自動展開、跳過 .git、單次上限 2000 檔）、遠端上層目錄自動建立
 - **外掛系統**（✅ 完成）— 多來源 Marketplace（內建範例外掛＋自訂 catalog URL＋本機資料夾安裝）、搜尋（名稱/說明/來源）、安裝/更新（版本比對）、啟用/停用、移除、來源管理。外掛實體為 `app data/plugins/<id>/`（plugin.json + main.js），啟動時載入已啟用外掛執行 `activate(api)`；API：`addCommand`（Command Palette）、`addTemplate`（PHP Live Template）、`toast`/`toastError`、`runInTerminal`、`onFileSaved`。安裝/啟用即時生效；停用/移除即時撤下指令與模板，完全卸載需 reload。遠端 catalog 為 JSON 陣列：`[{ "id", "name", "description", "version", "icon", "author", "download" }]`，`download` 指向單一 main.js（ES module）；下載限 1MB、id 限小寫英數與 `-`。安裝遠端外掛前會確認（外掛與 app 同權限執行，僅安裝信任來源）
 

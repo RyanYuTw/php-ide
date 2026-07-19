@@ -50,7 +50,7 @@ export class FileTree {
   onMoveFile?: (from: string, targetDir: string) => Promise<void>;
 
   constructor(
-    private onOpen: (path: string) => void,
+    private onOpen: (path: string, opts?: { preview?: boolean }) => void,
     private onRemoved?: (path: string) => void
   ) {
     // 空白處右鍵 → 根目錄選單
@@ -164,8 +164,10 @@ export class FileTree {
         this.activeEl?.classList.remove("active");
         item.classList.add("active");
         this.activeEl = item;
-        this.onOpen(entry.path);
+        this.onOpen(entry.path, { preview: true }); // 單擊：預覽分頁
       });
+      // 雙擊：固定分頁（onOpen 不帶 preview → 既有預覽分頁轉固定）
+      item.addEventListener("dblclick", () => this.onOpen(entry.path));
       item.addEventListener("contextmenu", (e) => {
         e.preventDefault();
         this.showMenu(e, this.entryActions(entry));

@@ -94,7 +94,9 @@
           <button id="git-pull" title="Pull"><i class="codicon codicon-arrow-down"></i></button>
           <button id="git-push" title="Push"><i class="codicon codicon-arrow-up"></i></button>
           <button id="git-stash" title="Stash 變更"><i class="codicon codicon-archive"></i></button>
+          <button id="git-tags" title="標籤"><i class="codicon codicon-tag"></i></button>
           <button id="git-repo-log" title="Commit 歷史（整個 repo）"><i class="codicon codicon-git-commit"></i></button>
+          <button id="git-graph" title="分支圖形歷史（所有分支）"><i class="codicon codicon-git-merge"></i></button>
           <button id="git-log" title="目前檔案歷史"><i class="codicon codicon-history"></i></button>
           <button id="git-blame" title="目前檔案 Blame"><i class="codicon codicon-person"></i></button>
           <button id="git-stage-all" title="stage 全部變更">＋全部</button>
@@ -133,7 +135,10 @@
         <div id="composer-list"></div>
       </aside>
       <aside id="problems-panel">
-        <div id="problems-header">Problems<span class="git-spacer"></span><button id="problems-run" title="執行 PHPStan"><i class="codicon codicon-play"></i> 分析</button></div>
+        <div id="problems-header">Problems<span class="git-spacer"></span>
+          <button id="problems-run" title="執行 PHPStan"><i class="codicon codicon-play"></i> PHPStan</button>
+          <button id="problems-phpcs" title="執行 PHP_CodeSniffer"><i class="codicon codicon-checklist"></i> phpcs</button>
+          <button id="problems-rector" title="Rector 預覽（dry-run）"><i class="codicon codicon-wand"></i> Rector</button></div>
         <div id="problems-summary"></div>
         <div id="problems-list"></div>
       </aside>

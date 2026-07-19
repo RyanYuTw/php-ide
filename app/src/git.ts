@@ -30,6 +30,20 @@ interface StashEntry {
   message: string;
 }
 
+interface TagEntry {
+  name: string;
+  subject: string;
+}
+
+interface GraphRow {
+  graph: string;
+  hash: string;
+  refs: string;
+  author: string;
+  date: string;
+  subject: string;
+}
+
 const ST_CLASS: Record<string, string> = {
   M: "git-st-m",
   A: "git-st-a",
@@ -50,6 +64,7 @@ export class GitPanel {
   private syncEl: HTMLElement;
   private branchMenu: HTMLElement;
   private stashMenu: HTMLElement;
+  private tagMenu: HTMLElement;
   private filesEl: HTMLElement;
   private message: HTMLTextAreaElement;
   private amendCheck: HTMLInputElement;
@@ -81,6 +96,7 @@ export class GitPanel {
     document.getElementById("git-push")!.addEventListener("click", (e) =>
       void this.remoteOp(e.currentTarget as HTMLButtonElement, "git_push", "push"));
     document.getElementById("git-repo-log")!.addEventListener("click", () => void this.showRepoLog());
+    document.getElementById("git-graph")!.addEventListener("click", () => void this.showRepoGraph());
     document.getElementById("git-log")!.addEventListener("click", () => void this.showFileLog());
     document.getElementById("git-blame")!.addEventListener("click", () => void this.showBlame());
     this.branchEl.addEventListener("click", (e) => {
@@ -103,9 +119,20 @@ export class GitPanel {
       void this.toggleStashMenu();
     });
 
+    // 標籤下拉選單（結構同 stash 選單）
+    this.tagMenu = document.createElement("div");
+    this.tagMenu.id = "git-tag-menu";
+    this.tagMenu.className = "git-menu";
+    document.body.append(this.tagMenu);
+    document.getElementById("git-tags")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void this.toggleTagMenu();
+    });
+
     document.addEventListener("click", () => {
       this.branchMenu.classList.remove("show");
       this.stashMenu.classList.remove("show");
+      this.tagMenu.classList.remove("show");
     });
     // Amend：勾選且輸入框為空時，預填上一個 commit 的訊息
     this.amendCheck = document.getElementById("git-amend") as HTMLInputElement;
@@ -550,6 +577,103 @@ export class GitPanel {
     this.renderUnified(text);
   }
 
+  /** 標籤選單：第一項在 HEAD 建立標籤，之後列出既有標籤（點看 commit、✕ 刪除）。 */
+  private async toggleTagMenu(): Promise<void> {
+    if (this.tagMenu.classList.contains("show")) {
+      this.tagMenu.classList.remove("show");
+      return;
+    }
+    let tags: TagEntry[] = [];
+    try {
+      tags = await invoke<TagEntry[]>("git_tags", { root: this.root });
+    } catch (e) {
+      this.resultEl.textContent = `讀標籤失敗：${e}`;
+      return;
+    }
+    this.tagMenu.replaceChildren();
+
+    const create = document.createElement("div");
+    create.className = "git-menu-item";
+    create.textContent = "＋ 在 HEAD 建立標籤…";
+    create.addEventListener("click", () => {
+      this.tagMenu.classList.remove("show");
+      void this.createTag();
+    });
+    this.tagMenu.append(create);
+
+    for (const t of tags) {
+      const row = document.createElement("div");
+      row.className = "git-stash-row";
+      const label = document.createElement("div");
+      label.className = "git-menu-item";
+      label.textContent = t.name;
+      label.title = t.subject ? `${t.name} — ${t.subject}` : `${t.name} — 點擊檢視 commit`;
+      if (t.subject) {
+        const sub = document.createElement("span");
+        sub.className = "git-stash-date";
+        sub.textContent = t.subject;
+        label.append(sub);
+      }
+      label.addEventListener("click", () => void this.showTagCommit(t));
+      const del = document.createElement("button");
+      del.className = "git-stash-btn";
+      del.textContent = "✕";
+      del.title = "刪除標籤";
+      del.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        this.tagMenu.classList.remove("show");
+        if (!(await confirmDialog(`刪除標籤「${t.name}」？`, { ok: "刪除" }))) return;
+        try {
+          await invoke("git_tag_delete", { root: this.root, name: t.name });
+          this.resultEl.textContent = `已刪除標籤 ${t.name}`;
+        } catch (err) {
+          this.resultEl.textContent = `刪除失敗：${err}`;
+        }
+      });
+      row.append(label, del);
+      this.tagMenu.append(row);
+    }
+    if (tags.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "git-menu-item current";
+      empty.textContent = "（沒有標籤）";
+      this.tagMenu.append(empty);
+    }
+
+    const btn = document.getElementById("git-tags")!;
+    const rect = btn.getBoundingClientRect();
+    this.tagMenu.style.left = `${Math.max(8, rect.right - 260)}px`;
+    this.tagMenu.style.top = `${rect.bottom + 4}px`;
+    this.tagMenu.classList.add("show");
+  }
+
+  /** 建立標籤：名稱必填，訊息留空建 lightweight、有訊息建 annotated；可指定目標 commit。 */
+  private async createTag(target?: string): Promise<void> {
+    const name = await promptDialog(target ? `在 ${target} 建立標籤，名稱：` : "標籤名稱（如 v1.0.0）");
+    if (!name) return;
+    const message = await promptDialog("標籤訊息（留空建立 lightweight tag）");
+    if (message === null) return;
+    try {
+      await invoke("git_tag_create", { root: this.root, name, message: message || null, target: target || null });
+      this.resultEl.textContent = `已建立標籤 ${name}`;
+    } catch (e) {
+      this.resultEl.textContent = `建立標籤失敗：${e}`;
+    }
+  }
+
+  /** 標籤所指 commit 的完整 diff。 */
+  private async showTagCommit(t: TagEntry): Promise<void> {
+    this.tagMenu.classList.remove("show");
+    let text = "";
+    try {
+      text = await invoke<string>("git_show_commit", { root: this.root, hash: t.name });
+    } catch (e) {
+      text = `讀取失敗：${e}`;
+    }
+    this.diffTitle.textContent = `標籤 ${t.name}${t.subject ? ` — ${t.subject}` : ""}`;
+    this.renderUnified(text);
+  }
+
   private async checkout(branch: string, create: boolean): Promise<void> {
     this.branchMenu.classList.remove("show");
     try {
@@ -632,8 +756,86 @@ export class GitPanel {
     back.className = "git-back-btn";
     back.textContent = "←";
     back.addEventListener("click", () => void this.showRepoLog());
-    this.diffTitle.append(back, document.createTextNode(` ${entry.hash}  ${entry.subject}`));
+    const cherry = document.createElement("button");
+    cherry.className = "git-hunk-btn";
+    cherry.textContent = "Cherry-pick";
+    cherry.title = "把這個 commit 套到目前分支";
+    cherry.addEventListener("click", () => void this.cherryPick(entry));
+    const tag = document.createElement("button");
+    tag.className = "git-hunk-btn";
+    tag.textContent = "標籤";
+    tag.title = "在這個 commit 建立標籤";
+    tag.addEventListener("click", () => void this.createTag(entry.hash));
+    this.diffTitle.append(back, document.createTextNode(` ${entry.hash}  ${entry.subject} `), cherry, tag);
     this.renderUnified(text);
+  }
+
+  /** Cherry-pick 選定 commit；衝突時 git 回錯誤，提示到 Git 面板手動解決。 */
+  private async cherryPick(entry: LogEntry): Promise<void> {
+    if (!(await confirmDialog(`把 ${entry.hash}「${entry.subject}」cherry-pick 到目前分支？`, { ok: "Cherry-pick" }))) {
+      return;
+    }
+    try {
+      await invoke("git_cherry_pick", { root: this.root, hash: entry.hash });
+      this.resultEl.textContent = `已 cherry-pick ${entry.hash}`;
+      await this.editor.reloadCleanTabs();
+      this.editor.refreshAllGitDiffs();
+      await this.renderFiles();
+      this.closeDiff();
+    } catch (e) {
+      this.resultEl.textContent = `Cherry-pick 失敗（可能有衝突，請到 Git 面板解決）：${e}`;
+      await this.renderFiles();
+    }
+  }
+
+  /** 分支圖形歷史：ASCII 軌道 + commit 列（有 hash 的可點看 diff），分支/標籤裝飾上色。 */
+  private async showRepoGraph(): Promise<void> {
+    if (!this.root) return;
+    let rows: GraphRow[] = [];
+    try {
+      rows = await invoke<GraphRow[]>("git_log_graph", { root: this.root });
+    } catch (e) {
+      this.resultEl.textContent = `讀圖形歷史失敗：${e}`;
+      return;
+    }
+    this.diffTitle.textContent = `分支圖形歷史（${rows.filter((r) => r.hash).length} 筆）`;
+    this.diffBody.replaceChildren();
+    if (rows.length === 0) {
+      const line = document.createElement("div");
+      line.className = "diff-line diff-meta";
+      line.textContent = "（沒有提交紀錄）";
+      this.diffBody.append(line);
+    }
+    for (const r of rows) {
+      const row = document.createElement("div");
+      row.className = "diff-line git-graph-row";
+      const rail = document.createElement("span");
+      rail.className = "git-graph-rail";
+      rail.textContent = r.graph;
+      row.append(rail);
+      if (r.hash) {
+        const hash = document.createElement("span");
+        hash.className = "git-graph-hash";
+        hash.textContent = r.hash;
+        row.append(hash, document.createTextNode(" "));
+        if (r.refs) {
+          const refs = document.createElement("span");
+          refs.className = "git-graph-refs";
+          refs.textContent = r.refs;
+          row.append(refs, document.createTextNode(" "));
+        }
+        row.append(document.createTextNode(`${r.subject}  `));
+        const meta = document.createElement("span");
+        meta.className = "git-graph-meta";
+        meta.textContent = `${r.author} · ${r.date}`;
+        row.append(meta);
+        row.classList.add("git-log-row");
+        row.addEventListener("click", () =>
+          void this.showRepoCommit({ hash: r.hash, date: r.date, author: r.author, subject: r.subject }));
+      }
+      this.diffBody.append(row);
+    }
+    this.diffView.classList.add("show");
   }
 
   /** 任兩檔比較結果（檔案樹「比較」動作用）。 */
