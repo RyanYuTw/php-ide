@@ -305,6 +305,11 @@ pub fn plugin_install(app: AppHandle, entry: CatalogEntry) -> Result<(), String>
             .ok_or("找不到此內建外掛")?
     } else {
         let url = entry.download.as_deref().ok_or("此外掛沒有 download URL")?;
+        // main.js 抓下來即以完整權限執行；明文 http 可被中間人掉包成任意程式碼（等同 RCE），
+        // 故可執行程式碼一律要求 https（catalog 只是 metadata，容忍 http）。
+        if !url.starts_with("https://") {
+            return Err("外掛程式碼下載必須走 https://（明文連線可被竄改注入程式碼）".into());
+        }
         fetch_text(url, DOWNLOAD_LIMIT)?
     };
     install_files(&plugins_dir(&app)?, &entry.manifest, &code)?;
